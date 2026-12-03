@@ -38,7 +38,14 @@ class MockWorkspaceController {
 }
 class MockFrenchTranslator {
   constructor(options) { Object.assign(this, options); this.destroyCalls = 0; }
+  async translate() { return this.createRuntime().options; }
   destroy() { this.destroyCalls += 1; }
+}
+class MockFrenchLookupPopup {
+  constructor(_plugin, options) { Object.assign(this, options); this.invalidations = 0; }
+  start() {}
+  destroy() {}
+  invalidateTranslation() { this.invalidations += 1; }
 }
 
 Module._load = function load(request, parent, isMain) {
@@ -77,9 +84,7 @@ Module._load = function load(request, parent, isMain) {
     return { InterpretationWorkspaceController: MockWorkspaceController };
   }
   if (request === "./french-selection-translator") return { FrenchSelectionTranslator: MockFrenchTranslator };
-  if (request === "./french-lookup-popup") {
-    return { FrenchLookupPopup: class { start() {} destroy() {} } };
-  }
+  if (request === "./french-lookup-popup") return { FrenchLookupPopup: MockFrenchLookupPopup };
   if (request === "./pdf-reading") return { registerPdfReading() {}, addPdfFileMenuItems() {} };
   return originalLoad(request, parent, isMain);
 };
@@ -154,6 +159,42 @@ const run = async () => {
   factory.settings.segmentAiProvider = "claude";
   assert.strictEqual(factory.frenchLookupTranslator.getReasoningEffort(), "low");
   assert.strictEqual(factory.frenchLookupTranslator.createRuntime().options.provider, "claude");
+
+  const lookupPlugin = makePlugin();
+  lookupPlugin.initializeSegmentAi();
+  lookupPlugin.initializeFrenchLookup();
+  const popup = lookupPlugin.frenchLookupPopup;
+  const lookup = { selection: "charcutier" };
+  for (const [provider, path, label] of [
+    ["deepseek", "/custom/dsh", "DeepSeek Harness"],
+    ["claude", "/custom/claude", "Claude Code"],
+    ["codex", "/custom/codex", "Codex CLI"],
+  ]) {
+    const switchInProgress = lookupPlugin.setSegmentAiProvider(provider);
+    const options = await popup.translate(lookup);
+    await switchInProgress;
+    assert.strictEqual(options.provider, provider, "lookups during a CLI switch must wait for the selection");
+    assert.strictEqual(options.cliPath, path);
+    assert.strictEqual(popup.getTranslationProviderLabel(), label);
+  }
+  assert.strictEqual(popup.invalidations, 3);
+  await lookupPlugin.setSegmentAiCliPath("deepseek", "/other/dsh");
+  assert.strictEqual(popup.invalidations, 3, "editing an inactive CLI path must keep the current translation");
+  await lookupPlugin.setSegmentAiCliPath("codex", "/other/codex");
+  assert.strictEqual(popup.invalidations, 4);
+  assert.strictEqual((await popup.translate(lookup)).cliPath, "/other/codex");
+
+  const saveSettings = lookupPlugin.saveSettings;
+  lookupPlugin.saveSettings = async () => {
+    if (lookupPlugin.settings.segmentAiProvider === "deepseek") throw new Error("save failed");
+    await saveSettings();
+  };
+  await assert.rejects(lookupPlugin.setSegmentAiProvider("deepseek"), /save failed/);
+  assert.strictEqual(lookupPlugin.settings.segmentAiProvider, "codex");
+  assert.strictEqual(lookupPlugin.segmentAiRuntime.options.provider, "codex");
+  lookupPlugin.saveSettings = saveSettings;
+  await lookupPlugin.setSegmentAiProvider("deepseek");
+  assert.strictEqual((await popup.translate(lookup)).provider, "deepseek", "a failed settings write must allow retrying the same switch");
 
   const switching = makePlugin();
   const cleared = makePlugin();

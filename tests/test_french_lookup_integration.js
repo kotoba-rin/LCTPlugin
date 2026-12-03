@@ -173,7 +173,7 @@ async function run() {
   });
   const lookup = { selection: "étaient", context: "Ils étaient ici." };
   const signal = new AbortController().signal;
-  assert.deepStrictEqual(popups[0].options.translate(lookup, { signal }), { lookup, options: { signal } });
+  assert.deepStrictEqual(await popups[0].options.translate(lookup, { signal }), { lookup, options: { signal } });
 
   const createdElements = [];
   const parentEl = {

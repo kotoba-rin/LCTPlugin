@@ -41,6 +41,13 @@ async function run() {
   release({ status: "completed", text: '{"translation":"过期译文"}' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(slow.cache.size, 0, "an aborted reply must not enter the result cache");
+
+  const previousProvider = slow.translate(selection);
+  release({ status: "completed", text: '{"translation":"旧 CLI 译文"}' });
+  slow.destroy();
+  await assert.rejects(previousProvider, (error) => error.name === "AbortError");
+  assert.strictEqual(slow.cache.size, 0, "a reply that races with a runtime reset must not repopulate the cache");
+
   translator.destroy();
   slow.destroy();
   console.log("French selection translator tests passed");

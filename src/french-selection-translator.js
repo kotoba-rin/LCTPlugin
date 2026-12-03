@@ -33,7 +33,7 @@ class FrenchSelectionTranslator {
   constructor({ createRuntime, getReasoningEffort = () => "low" }) {
     this.createRuntime = createRuntime;
     this.getReasoningEffort = getReasoningEffort;
-    this.runtimes = new Set();
+    this.cancelRequests = new Set();
     this.cache = new Map();
   }
 
@@ -47,14 +47,15 @@ class FrenchSelectionTranslator {
     const key = JSON.stringify([selection, context]);
     if (this.cache.has(key)) { return this.cache.get(key); }
     const runtime = this.createRuntime();
-    this.runtimes.add(runtime);
+    let cancelled = false;
     let rejectAbort;
     const aborted = new Promise((_resolve, reject) => { rejectAbort = reject; });
-    const onAbort = () => {
+    const cancel = () => {
+      cancelled = true;
       rejectAbort(abortError());
-      void runtime.shutdown().catch(() => {});
     };
-    signal?.addEventListener("abort", onAbort, { once: true });
+    this.cancelRequests.add(cancel);
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
       const result = await Promise.race([
         runtime.runTurn({
@@ -63,28 +64,25 @@ class FrenchSelectionTranslator {
           researchEnabled: false,
           effort: this.getReasoningEffort(),
           allowSkillRead: false,
-          onEvent: (event) => {
-            if (event.type === "started" && signal?.aborted) { onAbort(); }
-          },
         }),
         aborted,
       ]);
-      if (signal?.aborted) { throw abortError(); }
+      if (cancelled) { throw abortError(); }
       if (result.status && result.status !== "completed") { throw abortError(); }
       const translated = parseTranslationResult(result.text);
       if (this.cache.size >= 50) { this.cache.delete(this.cache.keys().next().value); }
       this.cache.set(key, translated);
       return translated;
     } finally {
-      signal?.removeEventListener("abort", onAbort);
-      this.runtimes.delete(runtime);
+      signal?.removeEventListener("abort", cancel);
+      this.cancelRequests.delete(cancel);
       void runtime.shutdown().catch(() => {});
     }
   }
 
   destroy() {
-    for (const runtime of this.runtimes) { void runtime.shutdown().catch(() => {}); }
-    this.runtimes.clear();
+    for (const cancel of this.cancelRequests) cancel();
+    this.cancelRequests.clear();
     this.cache.clear();
   }
 }

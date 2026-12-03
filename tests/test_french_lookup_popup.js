@@ -59,7 +59,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const tick = (delay) => new Promise((resolve) => setTimeout(resolve, delay));
 const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
 const result = (headword, options = {}) => ({ headword, phonetic: "[idɑ̃tifikasjɔ̃]", definitions: ["认同；辨认"], grammar: ["n. f. 阴性名词"], source: "法语助手在线词典", ...options });
-function setup(overrides = {}) {
+function setup(overrides = {}, popupOptions = {}) {
   const doc = new FakeDocument();
   const container = doc.body.appendChild(doc.createElement("div"));
   const paragraph = container.appendChild(doc.createElement("p"));
@@ -78,7 +78,7 @@ function setup(overrides = {}) {
     async isWordInWordbook(word, categoryId) { stateCalls.push({ word, categoryId }); return savedWords.has(`${categoryId}:${word}`); },
     ...overrides,
   };
-  const popup = new FrenchLookupPopup(plugin, { service });
+  const popup = new FrenchLookupPopup(plugin, { service, ...popupOptions });
   doc.selection = {
     rangeCount: 1, isCollapsed: false,
     toString: () => "l’identification",
@@ -376,8 +376,69 @@ async function testSpeech() {
   }
 }
 
+async function testTranslationProviderSwitch() {
+  let provider = "DeepSeek Harness";
+  const completed = setup({}, { getTranslationProviderLabel: () => provider });
+  const providers = [];
+  completed.popup.translate = async () => {
+    providers.push(provider);
+    return { text: `${provider} 译文` };
+  };
+  const lookup = buildFrenchLookup("charcutier");
+  await completed.popup.showLookup(lookup, null, { doc: completed.doc });
+  completed.popup.pinButton.click();
+  await completed.popup.switchMode("translation");
+  assert.strictEqual(completed.popup.bodyEl.textContent, "DeepSeek Harness 译文");
+  const openPopup = completed.popup.popupEl;
+
+  provider = "Codex CLI";
+  completed.popup.invalidateTranslation();
+  await flush();
+  assert.deepStrictEqual(providers, ["DeepSeek Harness"], "selecting a different CLI must wait for explicit retranslation");
+  assert.strictEqual(completed.popup.popupEl, openPopup);
+  assert.strictEqual(completed.popup.pinButton.getAttribute("aria-pressed"), "true");
+  assert.doesNotMatch(completed.popup.bodyEl.textContent, /DeepSeek Harness 译文/);
+  assert.strictEqual(completed.popup.sourceEl.textContent, "语境翻译 · Codex CLI");
+  const retranslate = completed.popup.bodyEl.find("lacan-french-lookup-retry");
+  assert.strictEqual(retranslate?.textContent, "重新翻译");
+  retranslate.click();
+  await flush();
+  assert.deepStrictEqual(providers, ["DeepSeek Harness", "Codex CLI"]);
+  assert.strictEqual(completed.popup.bodyEl.textContent, "Codex CLI 译文");
+
+  await completed.popup.switchMode("dictionary");
+  assert.deepStrictEqual(completed.calls, [{ type: "lookup", query: "charcutier" }], "changing the translation provider must preserve the dictionary request");
+  assert.match(completed.popup.bodyEl.textContent, /认同；辨认/);
+  completed.popup.destroy();
+
+  const pending = setup();
+  const oldRequest = deferred();
+  const signals = [];
+  pending.popup.translate = async (_lookup, { signal }) => {
+    signals.push(signal);
+    return signals.length === 1 ? oldRequest.promise : { text: "新译文" };
+  };
+  const oldTranslation = pending.popup.showLookup(lookup, null, { mode: "translation", doc: pending.doc });
+  await flush();
+  pending.popup.invalidateTranslation();
+  assert.strictEqual(signals[0].aborted, true);
+  await flush();
+  assert.strictEqual(signals.length, 1);
+
+  pending.popup.translationButton.click();
+  await flush();
+  assert.strictEqual(signals.length, 2);
+  assert.strictEqual(signals[1].aborted, false);
+  assert.strictEqual(pending.popup.bodyEl.textContent, "新译文");
+  oldRequest.resolve({ text: "旧译文" });
+  await oldTranslation;
+  assert.strictEqual(pending.popup.bodyEl.textContent, "新译文", "an old request that completes after cancellation must not replace the new translation");
+  pending.popup.destroy();
+}
+
 async function run() {
   await testReadingContextMenu();
+  await testTranslationProviderSwitch();
   assert.deepStrictEqual(positionLookupPopup({ left: 890, top: 670, bottom: 690 }, { width: 420, height: 360 }, { width: 900, height: 700 }), {
     left: 468, top: 300, maxWidth: 876, maxHeight: 676,
   });

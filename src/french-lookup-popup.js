@@ -82,10 +82,11 @@ function positionLookupPopup(rect, popupSize, viewport) {
 }
 
 class FrenchLookupPopup {
-  constructor(plugin, { service, translate, getLookup = buildFrenchLookup, createMenu } = {}) {
+  constructor(plugin, { service, translate, getTranslationProviderLabel, getLookup = buildFrenchLookup, createMenu } = {}) {
     this.plugin = plugin;
     this.service = service;
     this.translate = translate;
+    this.getTranslationProviderLabel = getTranslationProviderLabel;
     this.getLookup = getLookup;
     this.createMenu = createMenu;
     this.popupEl = null;
@@ -292,9 +293,8 @@ class FrenchLookupPopup {
     this.lookup = lookup;
     this.anchorRect = rect;
     this.mode = mode || (lookup.isPhrase && this.plugin.settings.frenchLookupAutoTranslate !== false ? "translation" : "dictionary");
-    this.abortController = new AbortController();
+    this.translationAbortController = new AbortController();
     this.dictionaryResult = null;
-    this.translationResult = null;
     this.dictionaryPromise = null;
     this.translationPromise = null;
     this.saved = false;
@@ -376,6 +376,23 @@ class FrenchLookupPopup {
     this.mode = mode;
     this.updateTabs();
     await this.loadMode(this.generation);
+  }
+
+  translationSource(fallback = "语境翻译") {
+    const label = this.getTranslationProviderLabel?.();
+    return label ? `语境翻译 · ${label}` : fallback;
+  }
+
+  invalidateTranslation() {
+    if (!this.popupEl) return;
+    this.translationAbortController.abort();
+    this.translationAbortController = new AbortController();
+    this.translationPromise = null;
+    if (this.mode !== "translation") return;
+    this.bodyEl.replaceChildren();
+    this.sourceEl.textContent = this.translationSource();
+    this.button(this.bodyEl, "重新翻译", "lacan-french-lookup-retry", () => this.loadMode(this.generation));
+    this.position();
   }
 
   updateTabs() {
@@ -478,12 +495,15 @@ class FrenchLookupPopup {
   async loadMode(generation) {
     const mode = this.mode;
     if (!this.popupEl || generation !== this.generation) return;
+    const lookup = this.lookup;
+    const { signal } = this.translationAbortController;
+    let translationRequest;
     this.bodyEl.replaceChildren();
     createElement(this.bodyEl, "div", "lacan-french-lookup-loading", mode === "dictionary" ? "正在查询法语词典…" : "正在翻译选中文本…");
-    this.sourceEl.textContent = mode === "dictionary" ? "法语助手在线词典" : "语境翻译";
+    this.sourceEl.textContent = mode === "dictionary" ? "法语助手在线词典" : this.translationSource();
     try {
       if (mode === "dictionary") {
-        if (!this.dictionaryPromise) this.dictionaryPromise = Promise.resolve().then(() => this.service.lookup(this.lookup.query));
+        if (!this.dictionaryPromise) this.dictionaryPromise = Promise.resolve().then(() => this.service.lookup(lookup.query));
         const result = await this.dictionaryPromise;
         if (generation !== this.generation || !this.popupEl) return;
         this.dictionaryResult = result;
@@ -491,18 +511,27 @@ class FrenchLookupPopup {
         if (this.mode === mode) this.renderDictionary(result);
         await this.syncWordbookState(generation);
       } else {
-        if (!this.translate) throw new Error("尚未配置语境翻译，请先在插件中配置本地 Agent。");
-        if (!this.translationPromise) this.translationPromise = Promise.resolve().then(() => this.translate(this.lookup, { signal: this.abortController.signal }));
-        const response = await this.translationPromise;
-        if (generation !== this.generation || !this.popupEl) return;
+        this.translationPromise ||= Promise.resolve().then(() => {
+          if (signal.aborted) return;
+          if (!this.translate) throw new Error("尚未配置语境翻译，请先在插件中配置本地 Agent。");
+          return this.translate(lookup, { signal });
+        });
+        translationRequest = this.translationPromise;
+        const response = await translationRequest;
+        if (generation !== this.generation || signal.aborted || this.mode !== mode) return;
         const result = typeof response === "string" ? { text: response, source: "语境翻译" } : response;
-        this.translationResult = result;
-        if (this.mode === mode) this.renderTranslation(result);
+        this.renderTranslation(result);
       }
     } catch (error) {
-      if (generation !== this.generation || !this.popupEl || this.mode !== mode || error?.name === "AbortError") return;
-      if (mode === "dictionary") this.dictionaryPromise = null;
-      else this.translationPromise = null;
+      if (generation !== this.generation || !this.popupEl) return;
+      if (mode === "translation") {
+        if (signal.aborted || translationRequest !== this.translationPromise) return;
+        this.translationPromise = null;
+      } else {
+        if (this.mode !== mode || error?.name === "AbortError") return;
+        this.dictionaryPromise = null;
+      }
+      if (this.mode !== mode) return;
       this.bodyEl.replaceChildren();
       createElement(this.bodyEl, "div", "lacan-french-lookup-error", error?.message || "查询失败，请重试。");
       this.button(this.bodyEl, "重试", "lacan-french-lookup-retry", () => this.loadMode(this.generation));
@@ -551,7 +580,7 @@ class FrenchLookupPopup {
     this.titleEl.textContent = this.lookup.selection;
     this.formEl.textContent = "";
     this.phoneticEl.textContent = "";
-    this.sourceEl.textContent = result?.source || "语境翻译";
+    this.sourceEl.textContent = this.translationSource(result?.source);
     this.renderGrammar(result?.grammar);
     createElement(this.bodyEl, "div", "lacan-french-lookup-translation", result?.text || "暂未返回译文。");
     this.position();
@@ -661,8 +690,8 @@ class FrenchLookupPopup {
     clearTimeout(this.timer);
     this.timer = null;
     this.generation += 1;
-    this.abortController?.abort();
-    this.abortController = null;
+    this.translationAbortController?.abort();
+    this.translationAbortController = null;
     this.popupEl?.remove();
     this.popupEl = null;
     this.lookup = null;

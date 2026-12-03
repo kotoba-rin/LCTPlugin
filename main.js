@@ -1378,10 +1378,11 @@ var require_french_lookup_popup = __commonJS({
       };
     }
     var FrenchLookupPopup2 = class {
-      constructor(plugin, { service, translate, getLookup = buildFrenchLookup2, createMenu } = {}) {
+      constructor(plugin, { service, translate, getTranslationProviderLabel, getLookup = buildFrenchLookup2, createMenu } = {}) {
         this.plugin = plugin;
         this.service = service;
         this.translate = translate;
+        this.getTranslationProviderLabel = getTranslationProviderLabel;
         this.getLookup = getLookup;
         this.createMenu = createMenu;
         this.popupEl = null;
@@ -1573,9 +1574,8 @@ var require_french_lookup_popup = __commonJS({
         this.lookup = lookup;
         this.anchorRect = rect;
         this.mode = mode || (lookup.isPhrase && this.plugin.settings.frenchLookupAutoTranslate !== false ? "translation" : "dictionary");
-        this.abortController = new AbortController();
+        this.translationAbortController = new AbortController();
         this.dictionaryResult = null;
-        this.translationResult = null;
         this.dictionaryPromise = null;
         this.translationPromise = null;
         this.saved = false;
@@ -1654,6 +1654,21 @@ var require_french_lookup_popup = __commonJS({
         this.mode = mode;
         this.updateTabs();
         await this.loadMode(this.generation);
+      }
+      translationSource(fallback = "语境翻译") {
+        const label = this.getTranslationProviderLabel?.();
+        return label ? `语境翻译 · ${label}` : fallback;
+      }
+      invalidateTranslation() {
+        if (!this.popupEl) return;
+        this.translationAbortController.abort();
+        this.translationAbortController = new AbortController();
+        this.translationPromise = null;
+        if (this.mode !== "translation") return;
+        this.bodyEl.replaceChildren();
+        this.sourceEl.textContent = this.translationSource();
+        this.button(this.bodyEl, "重新翻译", "lacan-french-lookup-retry", () => this.loadMode(this.generation));
+        this.position();
       }
       updateTabs() {
         this.dictionaryButton?.setAttribute("aria-pressed", String(this.mode === "dictionary"));
@@ -1748,12 +1763,15 @@ var require_french_lookup_popup = __commonJS({
       async loadMode(generation) {
         const mode = this.mode;
         if (!this.popupEl || generation !== this.generation) return;
+        const lookup = this.lookup;
+        const { signal } = this.translationAbortController;
+        let translationRequest;
         this.bodyEl.replaceChildren();
         createElement(this.bodyEl, "div", "lacan-french-lookup-loading", mode === "dictionary" ? "正在查询法语词典…" : "正在翻译选中文本…");
-        this.sourceEl.textContent = mode === "dictionary" ? "法语助手在线词典" : "语境翻译";
+        this.sourceEl.textContent = mode === "dictionary" ? "法语助手在线词典" : this.translationSource();
         try {
           if (mode === "dictionary") {
-            if (!this.dictionaryPromise) this.dictionaryPromise = Promise.resolve().then(() => this.service.lookup(this.lookup.query));
+            if (!this.dictionaryPromise) this.dictionaryPromise = Promise.resolve().then(() => this.service.lookup(lookup.query));
             const result = await this.dictionaryPromise;
             if (generation !== this.generation || !this.popupEl) return;
             this.dictionaryResult = result;
@@ -1761,18 +1779,27 @@ var require_french_lookup_popup = __commonJS({
             if (this.mode === mode) this.renderDictionary(result);
             await this.syncWordbookState(generation);
           } else {
-            if (!this.translate) throw new Error("尚未配置语境翻译，请先在插件中配置本地 Agent。");
-            if (!this.translationPromise) this.translationPromise = Promise.resolve().then(() => this.translate(this.lookup, { signal: this.abortController.signal }));
-            const response = await this.translationPromise;
-            if (generation !== this.generation || !this.popupEl) return;
+            this.translationPromise ||= Promise.resolve().then(() => {
+              if (signal.aborted) return;
+              if (!this.translate) throw new Error("尚未配置语境翻译，请先在插件中配置本地 Agent。");
+              return this.translate(lookup, { signal });
+            });
+            translationRequest = this.translationPromise;
+            const response = await translationRequest;
+            if (generation !== this.generation || signal.aborted || this.mode !== mode) return;
             const result = typeof response === "string" ? { text: response, source: "语境翻译" } : response;
-            this.translationResult = result;
-            if (this.mode === mode) this.renderTranslation(result);
+            this.renderTranslation(result);
           }
         } catch (error) {
-          if (generation !== this.generation || !this.popupEl || this.mode !== mode || error?.name === "AbortError") return;
-          if (mode === "dictionary") this.dictionaryPromise = null;
-          else this.translationPromise = null;
+          if (generation !== this.generation || !this.popupEl) return;
+          if (mode === "translation") {
+            if (signal.aborted || translationRequest !== this.translationPromise) return;
+            this.translationPromise = null;
+          } else {
+            if (this.mode !== mode || error?.name === "AbortError") return;
+            this.dictionaryPromise = null;
+          }
+          if (this.mode !== mode) return;
           this.bodyEl.replaceChildren();
           createElement(this.bodyEl, "div", "lacan-french-lookup-error", error?.message || "查询失败，请重试。");
           this.button(this.bodyEl, "重试", "lacan-french-lookup-retry", () => this.loadMode(this.generation));
@@ -1817,7 +1844,7 @@ var require_french_lookup_popup = __commonJS({
         this.titleEl.textContent = this.lookup.selection;
         this.formEl.textContent = "";
         this.phoneticEl.textContent = "";
-        this.sourceEl.textContent = result?.source || "语境翻译";
+        this.sourceEl.textContent = this.translationSource(result?.source);
         this.renderGrammar(result?.grammar);
         createElement(this.bodyEl, "div", "lacan-french-lookup-translation", result?.text || "暂未返回译文。");
         this.position();
@@ -1915,8 +1942,8 @@ var require_french_lookup_popup = __commonJS({
         clearTimeout(this.timer);
         this.timer = null;
         this.generation += 1;
-        this.abortController?.abort();
-        this.abortController = null;
+        this.translationAbortController?.abort();
+        this.translationAbortController = null;
         this.popupEl?.remove();
         this.popupEl = null;
         this.lookup = null;
@@ -1970,7 +1997,7 @@ var require_french_selection_translator = __commonJS({
       constructor({ createRuntime, getReasoningEffort = () => "low" }) {
         this.createRuntime = createRuntime;
         this.getReasoningEffort = getReasoningEffort;
-        this.runtimes = /* @__PURE__ */ new Set();
+        this.cancelRequests = /* @__PURE__ */ new Set();
         this.cache = /* @__PURE__ */ new Map();
       }
       async translate(lookup, { signal } = {}) {
@@ -1987,17 +2014,17 @@ var require_french_selection_translator = __commonJS({
           return this.cache.get(key);
         }
         const runtime = this.createRuntime();
-        this.runtimes.add(runtime);
+        let cancelled = false;
         let rejectAbort;
         const aborted = new Promise((_resolve, reject) => {
           rejectAbort = reject;
         });
-        const onAbort = () => {
+        const cancel = () => {
+          cancelled = true;
           rejectAbort(abortError());
-          void runtime.shutdown().catch(() => {
-          });
         };
-        signal?.addEventListener("abort", onAbort, { once: true });
+        this.cancelRequests.add(cancel);
+        signal?.addEventListener("abort", cancel, { once: true });
         try {
           const result = await Promise.race([
             runtime.runTurn({
@@ -2006,16 +2033,11 @@ var require_french_selection_translator = __commonJS({
 ${JSON.stringify({ selection, context })}`,
               researchEnabled: false,
               effort: this.getReasoningEffort(),
-              allowSkillRead: false,
-              onEvent: (event) => {
-                if (event.type === "started" && signal?.aborted) {
-                  onAbort();
-                }
-              }
+              allowSkillRead: false
             }),
             aborted
           ]);
-          if (signal?.aborted) {
+          if (cancelled) {
             throw abortError();
           }
           if (result.status && result.status !== "completed") {
@@ -2028,18 +2050,15 @@ ${JSON.stringify({ selection, context })}`,
           this.cache.set(key, translated);
           return translated;
         } finally {
-          signal?.removeEventListener("abort", onAbort);
-          this.runtimes.delete(runtime);
+          signal?.removeEventListener("abort", cancel);
+          this.cancelRequests.delete(cancel);
           void runtime.shutdown().catch(() => {
           });
         }
       }
       destroy() {
-        for (const runtime of this.runtimes) {
-          void runtime.shutdown().catch(() => {
-          });
-        }
-        this.runtimes.clear();
+        for (const cancel of this.cancelRequests) cancel();
+        this.cancelRequests.clear();
         this.cache.clear();
       }
     };
@@ -14959,7 +14978,14 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
     this.frenchLookupPopup = new FrenchLookupPopup(this, {
       service: this.frenchDictionaryService,
-      translate: (lookup, options) => this.frenchLookupTranslator.translate(lookup, options),
+      getTranslationProviderLabel: () => {
+        const provider = normalizeProvider(this.settings.segmentAiProvider);
+        return PROVIDER_DEFINITIONS.find(({ id }) => id === provider).label;
+      },
+      translate: async (lookup, options) => {
+        while (this.segmentAiProviderSwitchPromise) await this.segmentAiProviderSwitchPromise;
+        return this.frenchLookupTranslator.translate(lookup, options);
+      },
       createMenu: () => new Obsidian.Menu()
     });
     this.frenchLookupPopup.start();
@@ -15000,18 +15026,32 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
   async performSegmentAiProviderSwitch(value) {
     const provider = normalizeProvider(value);
-    if (provider === normalizeProvider(this.settings.segmentAiProvider)) return;
+    const previous = normalizeProvider(this.settings.segmentAiProvider);
+    if (provider === previous) return;
     if (this.segmentAiEphemeralPersistTimer) {
       clearTimeout(this.segmentAiEphemeralPersistTimer);
       this.segmentAiEphemeralPersistTimer = null;
     }
     await this.segmentAiRuntime?.shutdown();
-    await this.persistSegmentAiWorkspaceSnapshot();
     this.segmentAiRuntime = null;
-    switchProviderSettings(this.settings, provider);
-    await this.saveSettings();
+    try {
+      await this.persistSegmentAiWorkspaceSnapshot();
+      switchProviderSettings(this.settings, provider);
+      this.invalidateFrenchLookupTranslation();
+      try {
+        await this.saveSettings();
+      } catch (error) {
+        switchProviderSettings(this.settings, previous);
+        this.invalidateFrenchLookupTranslation();
+        throw error;
+      }
+    } finally {
+      await this.resetSegmentAiRuntime();
+    }
+  }
+  invalidateFrenchLookupTranslation() {
     this.frenchLookupTranslator?.destroy();
-    await this.resetSegmentAiRuntime();
+    this.frenchLookupPopup?.invalidateTranslation();
   }
   setSegmentAiCliPath(provider, value) {
     const task = (this.segmentAiProviderSwitchPromise || Promise.resolve()).catch(() => {
@@ -15045,8 +15085,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.settings.segmentAiModelCatalogUpdatedAt = 0;
     this.settings.segmentAiSkillCatalog = [];
     this.settings.segmentAiSkillCatalogUpdatedAt = 0;
+    this.invalidateFrenchLookupTranslation();
     await this.saveSettings();
-    this.frenchLookupTranslator?.destroy();
     await this.resetSegmentAiRuntime();
   }
   async discoverSegmentAiCli(provider) {

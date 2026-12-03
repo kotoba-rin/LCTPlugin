@@ -737,7 +737,14 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
     this.frenchLookupPopup = new FrenchLookupPopup(this, {
       service: this.frenchDictionaryService,
-      translate: (lookup, options) => this.frenchLookupTranslator.translate(lookup, options),
+      getTranslationProviderLabel: () => {
+        const provider = normalizeProvider(this.settings.segmentAiProvider);
+        return PROVIDER_DEFINITIONS.find(({ id }) => id === provider).label;
+      },
+      translate: async (lookup, options) => {
+        while (this.segmentAiProviderSwitchPromise) await this.segmentAiProviderSwitchPromise;
+        return this.frenchLookupTranslator.translate(lookup, options);
+      },
       createMenu: () => new Obsidian.Menu(),
     });
     this.frenchLookupPopup.start();
@@ -785,19 +792,34 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   async performSegmentAiProviderSwitch(value) {
     const provider = normalizeProvider(value);
-    if (provider === normalizeProvider(this.settings.segmentAiProvider)) return;
+    const previous = normalizeProvider(this.settings.segmentAiProvider);
+    if (provider === previous) return;
     // Finish the old controller's last persistence before changing active profiles.
     if (this.segmentAiEphemeralPersistTimer) {
       clearTimeout(this.segmentAiEphemeralPersistTimer);
       this.segmentAiEphemeralPersistTimer = null;
     }
     await this.segmentAiRuntime?.shutdown();
-    await this.persistSegmentAiWorkspaceSnapshot();
     this.segmentAiRuntime = null;
-    switchProviderSettings(this.settings, provider);
-    await this.saveSettings();
+    try {
+      await this.persistSegmentAiWorkspaceSnapshot();
+      switchProviderSettings(this.settings, provider);
+      this.invalidateFrenchLookupTranslation();
+      try {
+        await this.saveSettings();
+      } catch (error) {
+        switchProviderSettings(this.settings, previous);
+        this.invalidateFrenchLookupTranslation();
+        throw error;
+      }
+    } finally {
+      await this.resetSegmentAiRuntime();
+    }
+  }
+
+  invalidateFrenchLookupTranslation() {
     this.frenchLookupTranslator?.destroy();
-    await this.resetSegmentAiRuntime();
+    this.frenchLookupPopup?.invalidateTranslation();
   }
 
   setSegmentAiCliPath(provider, value) {
@@ -834,8 +856,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.settings.segmentAiModelCatalogUpdatedAt = 0;
     this.settings.segmentAiSkillCatalog = [];
     this.settings.segmentAiSkillCatalogUpdatedAt = 0;
+    this.invalidateFrenchLookupTranslation();
     await this.saveSettings();
-    this.frenchLookupTranslator?.destroy();
     await this.resetSegmentAiRuntime();
   }
 
