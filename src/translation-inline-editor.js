@@ -1,3 +1,18 @@
+function editableElements(hostEl, renderedEls) {
+  const elements = [...new Set(renderedEls)].filter((element) => (
+    element !== hostEl && hostEl.contains(element)
+  ));
+  // Mount beside the outermost rendered node, never inside a node we hide.
+  const outer = elements.filter((element) => (
+    !elements.some((other) => other !== element && other.contains(element))
+  ));
+  // The native preview measures and recycles its direct children on scroll.
+  // Keep those wrappers in place and swap only their contents.
+  return hostEl.matches?.(".markdown-preview-section")
+    ? outer.flatMap((block) => Array.from(block.children))
+    : outer;
+}
+
 class TranslationInlineEditor {
   constructor({ readSegment, saveSegment, saveImage, onSaved, onClosed, notify = () => {} }) {
     this.readSegment = readSegment;
@@ -33,13 +48,7 @@ class TranslationInlineEditor {
     try {
       const snapshot = await this.readSegment(sourcePath, segmentId);
       if (this.destroyed || token !== this.openToken || !hostEl.isConnected) return false;
-      const elements = [...new Set(renderedEls)].filter((element) => (
-        element !== hostEl && hostEl.contains(element)
-      ));
-      // Mount beside the outermost rendered node, never inside a node we hide.
-      const outerElements = elements.filter((element) => (
-        !elements.some((other) => other !== element && other.contains(element))
-      ));
+      const outerElements = editableElements(hostEl, renderedEls);
       if (renderedEls.length && !outerElements.length) return false;
       const doc = hostEl.ownerDocument;
       const editor = doc.createElement("div");
@@ -209,12 +218,7 @@ class TranslationInlineEditor {
     const state = this.active;
     if (!state || !hostEl?.isConnected) return false;
     if (hostEl.contains(state.editor)) return true;
-    const elements = [...new Set(renderedEls)].filter((element) => (
-      element !== hostEl && hostEl.contains(element)
-    ));
-    const outerElements = elements.filter((element) => (
-      !elements.some((other) => other !== element && other.contains(element))
-    ));
+    const outerElements = editableElements(hostEl, renderedEls);
     if (renderedEls.length && !outerElements.length) return false;
     for (const { element, display } of state.hiddenElements) element.style.display = display;
     state.hostEl = hostEl;

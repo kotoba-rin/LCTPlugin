@@ -2131,6 +2131,11 @@ var require_eudic_token_modal = __commonJS({
 // src/translation-inline-editor.js
 var require_translation_inline_editor = __commonJS({
   "src/translation-inline-editor.js"(exports2, module2) {
+    function editableElements(hostEl, renderedEls) {
+      const elements = [...new Set(renderedEls)].filter((element) => element !== hostEl && hostEl.contains(element));
+      const outer = elements.filter((element) => !elements.some((other) => other !== element && other.contains(element)));
+      return hostEl.matches?.(".markdown-preview-section") ? outer.flatMap((block) => Array.from(block.children)) : outer;
+    }
     var TranslationInlineEditor2 = class {
       constructor({ readSegment, saveSegment, saveImage, onSaved, onClosed, notify = () => {
       } }) {
@@ -2164,8 +2169,7 @@ var require_translation_inline_editor = __commonJS({
         try {
           const snapshot = await this.readSegment(sourcePath, segmentId);
           if (this.destroyed || token !== this.openToken || !hostEl.isConnected) return false;
-          const elements = [...new Set(renderedEls)].filter((element) => element !== hostEl && hostEl.contains(element));
-          const outerElements = elements.filter((element) => !elements.some((other) => other !== element && other.contains(element)));
+          const outerElements = editableElements(hostEl, renderedEls);
           if (renderedEls.length && !outerElements.length) return false;
           const doc = hostEl.ownerDocument;
           const editor = doc.createElement("div");
@@ -2339,8 +2343,7 @@ var require_translation_inline_editor = __commonJS({
         const state = this.active;
         if (!state || !hostEl?.isConnected) return false;
         if (hostEl.contains(state.editor)) return true;
-        const elements = [...new Set(renderedEls)].filter((element) => element !== hostEl && hostEl.contains(element));
-        const outerElements = elements.filter((element) => !elements.some((other) => other !== element && other.contains(element)));
+        const outerElements = editableElements(hostEl, renderedEls);
         if (renderedEls.length && !outerElements.length) return false;
         for (const { element, display } of state.hiddenElements) element.style.display = display;
         state.hostEl = hostEl;
@@ -14592,13 +14595,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
       saveImage: (image, sourcePath) => this.saveTranslationInlineImage(image, sourcePath),
       onSaved: async ({ sourcePath }) => {
         this.segmentPreviewCache?.clear();
-        const updates = [];
-        this.app.workspace.iterateAllLeaves?.((leaf) => {
-          const view = leaf.view;
-          if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE && view.lessonPaths?.()?.translationPath === sourcePath) updates.push(view.render());
-          else if (view?.file?.path === sourcePath) updates.push(this.rerenderPreview(view));
-        });
-        await Promise.all(updates);
+        const leaves = this.app.workspace.getLeavesOfType(LACAN_BILINGUAL_VIEW_TYPE);
+        await Promise.all(leaves.filter(({ view }) => view.lessonPaths?.()?.translationPath === sourcePath).map(({ view }) => view.render()));
         new Notice("中文译文已保存到 Markdown。");
       },
       onClosed: () => {
@@ -15699,18 +15697,6 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
   removeReadingToolbars() {
     const rootEl = this.app.workspace?.containerEl || document.body;
     rootEl.querySelectorAll(".lacan-compare-toolbar").forEach((element) => element.remove());
-  }
-  async rerenderPreview(view) {
-    const rerender = view?.previewMode?.rerender;
-    if (typeof rerender !== "function") {
-      return;
-    }
-    try {
-      await rerender.call(view.previewMode, true);
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
-    } catch (error) {
-      console.warn("Lacan Translation Helper: preview rerender failed.", error);
-    }
   }
   isTextMarkdownPath(path) {
     const normalized = normalizePath(path || "");

@@ -120,6 +120,24 @@ async function run() {
   assert.strictEqual(existingAnnotation.style.display, "");
   assert.strictEqual(existingCommentary.style.display, "");
 
+  const preview = setup();
+  const section = preview.doc.body.appendChild(preview.doc.createElement("div"));
+  section.matches = (selector) => selector === ".markdown-preview-section";
+  const proseBlock = section.appendChild(preview.doc.createElement("div"));
+  const noteBlock = section.appendChild(preview.doc.createElement("div"));
+  const prose = proseBlock.appendChild(preview.doc.createElement("p"));
+  const annotation = noteBlock.appendChild(preview.doc.createElement("blockquote"));
+  const blocks = [proseBlock, noteBlock];
+  await preview.controller.open({ ...preview.target, hostEl: section, renderedEls: blocks });
+  assert.deepStrictEqual(section.children, blocks, "Obsidian owns the list of preview sections and reconciles it on scroll");
+  assert.strictEqual(preview.controller.active.editor.parentNode, proseBlock);
+  for (const block of blocks) assert.strictEqual(block.style.display, "", "section offsets must remain measurable");
+  for (const child of [prose, annotation]) assert.strictEqual(child.style.display, "none");
+  preview.controller.active.input.value = "修改后的正文和注释。";
+  await preview.controller.save();
+  assert.deepStrictEqual(section.children, blocks);
+  for (const child of [prose, annotation]) assert.strictEqual(child.style.display, "");
+
   const closedTargets = [];
   const onClose = setup({ onClosed: async (target) => { closedTargets.push(target); throw new Error("延迟刷新失败"); } });
   await onClose.controller.open(onClose.target);

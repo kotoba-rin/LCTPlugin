@@ -1218,14 +1218,12 @@ module.exports = class LacanTranslationHelper extends Plugin {
       saveImage: (image, sourcePath) => this.saveTranslationInlineImage(image, sourcePath),
       onSaved: async ({ sourcePath }) => {
         this.segmentPreviewCache?.clear();
-        const updates = [];
-        this.app.workspace.iterateAllLeaves?.((leaf) => {
-          const view = leaf.view;
-          if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE
-            && view.lessonPaths?.()?.translationPath === sourcePath) updates.push(view.render());
-          else if (view?.file?.path === sourcePath) updates.push(this.rerenderPreview(view));
-        });
-        await Promise.all(updates);
+        // Obsidian updates native previews incrementally on file changes. A forced
+        // rerender clears the measured sections and shifts the reading position.
+        const leaves = this.app.workspace.getLeavesOfType(LACAN_BILINGUAL_VIEW_TYPE);
+        await Promise.all(leaves
+          .filter(({ view }) => view.lessonPaths?.()?.translationPath === sourcePath)
+          .map(({ view }) => view.render()));
         new Notice("中文译文已保存到 Markdown。");
       },
       onClosed: () => {
@@ -2463,20 +2461,6 @@ module.exports = class LacanTranslationHelper extends Plugin {
   removeReadingToolbars() {
     const rootEl = this.app.workspace?.containerEl || document.body;
     rootEl.querySelectorAll(".lacan-compare-toolbar").forEach((element) => element.remove());
-  }
-
-  async rerenderPreview(view) {
-    const rerender = view?.previewMode?.rerender;
-    if (typeof rerender !== "function") {
-      return;
-    }
-
-    try {
-      await rerender.call(view.previewMode, true);
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
-    } catch (error) {
-      console.warn("Lacan Translation Helper: preview rerender failed.", error);
-    }
   }
 
   isTextMarkdownPath(path) {

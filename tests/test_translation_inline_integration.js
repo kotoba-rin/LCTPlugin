@@ -85,7 +85,12 @@ function setup() {
     reads: [], processed: [], mono: [], bilingual: [], cacheClears: 0,
     attachmentPaths: [], binaries: [], links: [],
   };
-  const sameMono = { file: files.get(translationPath), getViewType: () => "markdown" };
+  const sameMono = {
+    file: files.get(translationPath), getViewType: () => "markdown", getMode: () => "preview",
+    previewMode: {
+      rerender(force) { calls.mono.push(force); },
+    },
+  };
   const unrelatedMono = { file: files.get(otherTranslationPath), getViewType: () => "markdown" };
   const sourceMono = { file: files.get(originalPath), getViewType: () => "markdown" };
   const sameBilingual = {
@@ -131,7 +136,6 @@ function setup() {
     },
   };
   plugin.segmentPreviewCache = { clear: () => { calls.cacheClears += 1; } };
-  plugin.rerenderPreview = async (view) => { calls.mono.push(view.file.path); };
   plugin.initializeTranslationInlineEditing();
   return { plugin, editor: plugin.translationInlineEditor, texts, files, calls, sameBilingual, unrelatedBilingual };
 }
@@ -245,7 +249,7 @@ async function run() {
   await assert.rejects(concurrentSame.editor.saveSegment(staleSnapshot, newBody), /移动或删除/);
 
   await basic.editor.onSaved({ sourcePath: translationPath, segmentId: "s8-01-0002" });
-  assert.deepStrictEqual(basic.calls.mono, [translationPath]);
+  assert.deepStrictEqual(basic.calls.mono, [], "Obsidian already updates the file on write; rebuilding the native preview loses the scroll position");
   assert.deepStrictEqual(basic.calls.bilingual, ["same"], "refresh the matching bilingual view even when opened from its French source");
   assert.strictEqual(basic.calls.cacheClears, 1);
   assert.ok(notices.some((message) => message.includes("已保存到 Markdown")));
