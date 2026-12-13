@@ -294,6 +294,7 @@ class FrenchLookupPopup {
     this.anchorRect = rect;
     this.mode = mode || (lookup.isPhrase && this.plugin.settings.frenchLookupAutoTranslate !== false ? "translation" : "dictionary");
     this.translationAbortController = new AbortController();
+    this.dictionaryAbortController = new AbortController();
     this.dictionaryResult = null;
     this.dictionaryPromise = null;
     this.translationPromise = null;
@@ -503,7 +504,8 @@ class FrenchLookupPopup {
     this.sourceEl.textContent = mode === "dictionary" ? "法语助手在线词典" : this.translationSource();
     try {
       if (mode === "dictionary") {
-        if (!this.dictionaryPromise) this.dictionaryPromise = Promise.resolve().then(() => this.service.lookup(lookup.query));
+        const dictionarySignal = this.dictionaryAbortController.signal;
+        this.dictionaryPromise ||= Promise.resolve().then(() => this.service.lookup(lookup.query, { signal: dictionarySignal }));
         const result = await this.dictionaryPromise;
         if (generation !== this.generation || !this.popupEl) return;
         this.dictionaryResult = result;
@@ -620,7 +622,7 @@ class FrenchLookupPopup {
     this.syncingWordbook = true;
     this.updateSaveButton();
     try {
-      const saved = await this.service.isWordInWordbook(word, categoryId);
+      const saved = await this.service.isWordInWordbook(word, categoryId, { signal: this.dictionaryAbortController.signal });
       if (!isCurrent() || categoryId !== this.currentWordbookId()) return;
       this.saved = saved;
       this.savedCategoryId = categoryId;
@@ -692,6 +694,11 @@ class FrenchLookupPopup {
     this.generation += 1;
     this.translationAbortController?.abort();
     this.translationAbortController = null;
+    this.dictionaryAbortController?.abort();
+    this.dictionaryAbortController = null;
+    this.dictionaryPromise = null;
+    this.dictionaryResult = null;
+    this.translationPromise = null;
     this.popupEl?.remove();
     this.popupEl = null;
     this.lookup = null;

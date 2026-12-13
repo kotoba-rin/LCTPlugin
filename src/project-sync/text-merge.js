@@ -1,17 +1,10 @@
 const { diff3Merge } = require("node-diff3");
-const { asBytes } = require("./validation");
+const { asBytes, decodeText } = require("./validation");
 const { semanticBlocks } = require("./semantic-merge");
 
 const MAX_MERGE_BYTES = 2 * 1024 * 1024;
 const MAX_MERGE_LINES = 15000;
 const MAX_MATCH_PAIRS = 2000000;
-const decodeText = (bytes) => {
-  if (bytes === null || bytes === undefined) return null;
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(asBytes(bytes));
-    return text.includes("\0") ? null : text;
-  } catch { return null; }
-};
 const normalizeLines = (text) => text.replace(/\r\n/g, "\n");
 const splitLines = (text) => normalizeLines(text).match(/[^\n]*\n|[^\n]+$/g) || [];
 const tooManyLines = (text) => {

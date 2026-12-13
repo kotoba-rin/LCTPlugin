@@ -2,7 +2,7 @@ const nodePath = require("path");
 const Obsidian = require("obsidian");
 const { isAssetPath } = require("./project-sync/catalog");
 
-const isKnowledgePath = (path) => typeof path === "string" && /^知识库\/.+\.md$/i.test(path) && !/(?:^|\/)README\.md$/i.test(path);
+const { isKnowledgePath } = require("./project-sync/validation");
 
 const knowledgeLinkParts = (raw) => {
   if (typeof raw !== "string" || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(raw)) return null;

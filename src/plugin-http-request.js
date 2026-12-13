@@ -93,7 +93,7 @@ const createPluginRequest = ({ requestUrl, getSettings, getElectron = () => requ
       // The host buffers its own response and has no cancellable streaming API.
       // Keep its network settings and original request options intact.
       const response = await requestUrl(input);
-      if (signal?.aborted) throw abortError();
+      if (disposed || signal?.aborted) throw abortError();
       checkResponseSize(response.headers, maxBytes);
       if (response.arrayBuffer?.byteLength > maxBytes) throw new Error("插件网络响应超出允许的大小。");
       return response;
@@ -162,7 +162,8 @@ const createPluginRequest = ({ requestUrl, getSettings, getElectron = () => requ
         if (settled) return;
         request = electron.net.request({
           url: options.url, method: options.method || "GET", headers,
-          session, redirect: "follow", useSessionCookies: false,
+          session, useSessionCookies: false,
+          redirect: Object.keys(headers).some((key) => key.toLowerCase() === "authorization") ? "error" : "follow",
         });
         request.on("error", (error) => finish(error));
         request.on("abort", () => finish(new Error("插件代理请求已中止。")));

@@ -1,5 +1,6 @@
 const assert = require("assert");
 const { bindTranslationPreview, locateTranslationPreviewTarget } = require("../src/translation-reading-preview");
+const { SegmentParser } = require("../segment-ai/segment-parser");
 
 class Element {
   constructor(tag = "div", className = "") {
@@ -152,6 +153,12 @@ assert.strictEqual(groupedSecond.wrapper.listeners.get("dblclick").length, 1, "r
 groupedSecond.wrapper.listeners.get("dblclick")[0].listener(eventFor(groupedSecond.body));
 assert.strictEqual(updatedOpened, 1, "rebinding must refresh the callback and source context");
 assert.strictEqual(opened.length, 1);
+bindTranslationPreview(groupedSecond.wrapper, { getSectionInfo: () => infos.get(first.wrapper) }, { sourcePath });
+assert.strictEqual(groupedSecond.wrapper.getAttribute("data-lacan-inline-segment-id"), "s8-01-0001", "a reused block must reflect its new ID");
+bindTranslationPreview(groupedSecond.wrapper, wideContext, { sourcePath });
+assert.strictEqual(groupedSecond.wrapper.getAttribute("data-lacan-inline-segment-id"), null);
+assert.strictEqual(groupedSecond.wrapper.getAttribute("title"), "旧提示", "ambiguous blocks must lose their edit affordance");
+assert.ok(!groupedSecond.wrapper.matches(".lacan-translation-editable"));
 cleanup();
 cleanup();
 assert.strictEqual(groupedSecond.wrapper.listeners.get("dblclick").length, 0);
@@ -167,5 +174,34 @@ secondNote.wrapper.listeners.get("dblclick")[0].listener(eventFor(secondNote.bod
 assert.strictEqual(openedFromAnnotation.length, 1);
 assert.deepStrictEqual(openedFromAnnotation[0].renderedElements, [groupedFirst.wrapper, groupedSecond.wrapper, secondNote.wrapper]);
 cleanupAnnotation();
+
+const parseComments = SegmentParser.prototype.parseComments;
+let scans = 0;
+try {
+  SegmentParser.prototype.parseComments = function (text) {
+    scans += 1;
+    return parseComments.call(this, text);
+  };
+  const lines = Array.from({ length: 120 }, (_, index) => `<!-- id: s8-01-${index} -->\r\n\r\n中文译文。\r\n`);
+  const info = { text: lines.join("\r\n") };
+  const preview = { getSectionInfo: () => info };
+  for (let index = 0; index < lines.length; index += 1) {
+    const paragraph = new Element("p");
+    info.lineStart = info.lineEnd = index * 4 + 2;
+    const remove = bindTranslationPreview(paragraph, preview, { sourcePath });
+    assert.strictEqual(paragraph.getAttribute("data-lacan-inline-segment-id"), `s8-01-${index}`);
+    remove();
+  }
+  assert.strictEqual(scans, 1, "all paragraphs of one lesson share a single marker scan");
+  info.text = info.text.replace("s8-01-119", "s8-01-120");
+  const changed = locateTranslationPreviewTarget(eventFor(last.body), last.wrapper, preview, { sourcePath });
+  assert.strictEqual(changed.segmentId, "s8-01-120", "a change at the same path invalidates the index");
+  assert.strictEqual(scans, 2);
+  info.text += "\r\n<!-- id: s8-01-121 -->\r\n<!-- ids: s8-01-121 s8-01-120 -->\r\n另一段。";
+  assert.strictEqual(locateTranslationPreviewTarget(eventFor(last.body), last.wrapper, preview, { sourcePath }), null,
+    "a new alias colliding with an existing ID must block editing");
+} finally {
+  SegmentParser.prototype.parseComments = parseComments;
+}
 
 console.log("translation reading preview tests passed");

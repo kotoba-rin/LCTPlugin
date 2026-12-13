@@ -100,8 +100,11 @@ async function syncModes() {
     const changed = { ...contents, [original]: contents[original] + "Updated French\n", [translation]: contents[translation] + "新版译文\n",
       [card]: contents[card] + "新版知识卡\n", [image]: bytes([3, 4, 5]) };
     for (const version of ["v2", "v3"]) {
+      storage.reads.length = 0;
       const update = await mode.sync(create(storage, release(changed, version)));
       assert.strictEqual(update.skippedFiles.length, 0);
+      assert.ok(!storage.reads.some((path) => path.includes("/backup/")), "cleanup discards successful backups without reading their bodies");
+      if (version === "v3") assert.ok(!storage.reads.some((path) => path.includes("/incoming/")), "unchanged files do not read staged bodies");
       for (const path of mode.paths) assert.strictEqual(storage.state().files[path], hash(bytes(changed[path])));
       noBodyCache(storage);
     }

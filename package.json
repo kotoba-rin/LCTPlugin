@@ -1,6 +1,6 @@
 {
   "name": "lacan-translation-helper",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "description": "Desktop Obsidian tools for reading and editing the Lacan Chinese Translation Project.",
   "license": "MIT",
@@ -23,10 +23,10 @@
     "install:plugin": "npm run build && node scripts/install-plugin.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "node-diff3": "3.2.1"
   },
   "dependencies": {
-    "fflate": "0.8.3",
-    "node-diff3": "3.2.1"
+    "fflate": "0.8.3"
   }
 }

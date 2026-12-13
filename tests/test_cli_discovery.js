@@ -38,6 +38,19 @@ const virtualWindowsFS = (entries) => ({
     const foundPath = await discoverCli("codex", { ...baseOptions, environment: { PATH: autoDir } });
     assert.strictEqual(foundPath.path, autoCli);
     assert.strictEqual(foundPath.source, "path");
+    const metadataReads = [];
+    const firstMatch = await discoverCli("codex", {
+      ...baseOptions, environment: { PATH: `${autoDir}:${root}` }, readVersion: false,
+      fileSystem: { ...fs, readFileSync(file) { metadataReads.push(file); throw new Error("Unused metadata"); } },
+    });
+    assert.strictEqual(firstMatch.path, autoCli);
+    assert.deepStrictEqual(metadataReads, [], "a direct match should skip unrelated package metadata");
+    const relative = await discoverCli("codex", {
+      ...baseOptions, environment: { PATH: autoDir, NVM_BIN: ".", PNPM_HOME: "tools" },
+      commonDirectories: undefined, readVersion: false,
+    });
+    assert.ok(relative.environment.PATH.split(":").every((entry) => path.isAbsolute(entry)),
+      "relative installer directories must not introduce vault-relative command lookup");
 
     // GUI apps have no user-installed PATH entries; native installer directories still work.
     const claude = makeFile(path.join(root, ".local", "bin", "claude"));

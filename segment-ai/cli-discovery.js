@@ -19,7 +19,7 @@ class CliDiscoveryError extends Error {
 
 const normalizeProvider = (provider) => {
   const id = { "claude-code": "claude", "deepseek-harness": "deepseek", dsh: "deepseek" }[provider] || provider;
-  if (!PROVIDERS[id]) throw new CliDiscoveryError("UnknownProvider", `未知 CLI 提供商：${provider}`);
+  if (!Object.hasOwn(PROVIDERS, id)) throw new CliDiscoveryError("UnknownProvider", `未知 CLI 提供商：${provider}`);
   return id;
 };
 
@@ -243,20 +243,25 @@ async function discoverCli(provider, options = {}) {
   const execFile = options.execFile || defaultExecFile;
   const custom = normalizeConfiguredPath(options.configuredPath, home, platform, environment);
   if (custom && !paths.isAbsolute(custom)) throw new CliDiscoveryError("InvalidCliPath", `${definition.label} 路径必须是绝对路径。`);
-  const inherited = splitPath(environmentValue(environment, "PATH"), platform).filter((entry) => paths.isAbsolute(entry));
-  const common = options.commonDirectories || commonDirectoriesFor(home, environment, platform, fileSystem);
-  const candidatesFor = (directories, source) => directories.flatMap((directory) => {
+  const inherited = uniquePaths(splitPath(environmentValue(environment, "PATH"), platform)
+    .filter((entry) => paths.isAbsolute(entry)), platform);
+  const common = (options.commonDirectories || commonDirectoriesFor(home, environment, platform, fileSystem))
+    .filter((entry) => paths.isAbsolute(entry));
+  const directories = uniquePaths([...inherited, ...common], platform);
+  const context = { platform, paths, fileSystem, directories, environment };
+  function* candidatesFor(searchPaths, source) {
     const names = platform === "win32" ? [`${definition.binary}.exe`, `${definition.binary}.cmd`] : [definition.binary];
-    const candidates = names.map((name) => ({ path: paths.join(directory, name), source }));
-    const entry = nearbyPackageEntry(directory, definition, fileSystem, paths);
-    if (entry) candidates.push({ path: entry, source });
-    return candidates;
-  });
+    for (const directory of searchPaths) {
+      for (const name of names) yield { path: paths.join(directory, name), source };
+      const entry = nearbyPackageEntry(directory, definition, fileSystem, paths);
+      if (entry) yield { path: entry, source };
+    }
+  }
   let chosen;
   const choose = (candidates) => {
     for (const candidate of candidates) {
       try {
-        const context = { platform, paths, fileSystem, directories: uniquePaths([...inherited, ...common], platform), environment };
+        if (!paths.isAbsolute(candidate.path)) continue;
         const launch = launchFor(candidate.path, definition, context);
         if (launch) return { ...candidate, ...launch };
       } catch (error) { if (custom) throw error; }
@@ -268,11 +273,10 @@ async function discoverCli(provider, options = {}) {
     if (!chosen) throw new CliDiscoveryError("CliNotFound", `设置中的 ${definition.label} 路径无效，请选择可执行文件或 Node.js 入口的绝对路径。`);
   } else {
     chosen = choose(candidatesFor(inherited, "path"));
-    if (!chosen) chosen = choose(candidatesFor(common, "common"));
+    if (!chosen) chosen = choose(candidatesFor(directories.slice(inherited.length), "common"));
     if (!chosen) chosen = choose(desktopInstallations(id, home, environment, platform, options.applicationDirectories).map((candidate) => ({ path: candidate, source: "application" })));
     if (!chosen) throw new CliDiscoveryError("CliNotFound", `未找到本地 ${definition.label}。请安装该 CLI，或在插件设置中填写其绝对路径。`);
   }
-  const directories = uniquePaths([...inherited, ...common], platform);
   chosen.environment = buildEnvironment(chosen.environment, directories, chosen.path, platform);
   chosen.provider = id;
   chosen.version = null;

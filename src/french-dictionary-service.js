@@ -4,6 +4,7 @@ const SOURCE_LABEL = "法语助手在线词典";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_LIMIT = 80;
 const MAX_DEFINITION_LENGTH = 2000;
+const lookupAborted = () => Object.assign(new Error("取词请求已取消。"), { name: "AbortError" });
 
 class FrenchDictionaryError extends Error {
   constructor(code, message) {
@@ -210,15 +211,26 @@ class FrenchDictionaryService {
     this.cache = new Map();
   }
 
-  async request(options, kind, { allowNotFound = false } = {}) {
+  async request(options, kind, { allowNotFound = false, signal } = {}) {
+    if (signal?.aborted) throw lookupAborted();
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
     let timeout;
     try {
+      // The proxy can abort native I/O. The host may finish later, so also
+      // stop waiting and discard its result without parsing or caching it.
+      const stopped = new Promise((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(lookupAborted()), { once: true });
+        timeout = setTimeout(cancel, 15_000);
+      });
       const response = await Promise.race([
-        this.requestUrl({ ...options, throw: false }),
-        new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("timeout")), 15_000);
+        this.requestUrl({ ...options, throw: false }, {
+          signal: controller.signal, maxBytes: kind === "dictionary" ? 6_000_000 : 2_000_000,
         }),
+        stopped,
       ]);
+      if (controller.signal.aborted) throw lookupAborted();
       const status = Number(response?.status);
       if (status >= 200 && status < 300) return response;
       if (kind === "api" && allowNotFound && status === 404) return response;
@@ -233,19 +245,23 @@ class FrenchDictionaryService {
       }
       throw new FrenchDictionaryError("SERVICE_ERROR", kind === "api" ? "欧路 API 请求失败，请稍后再试。" : "在线词典请求失败，请稍后再试。");
     } catch (error) {
+      if (signal?.aborted) throw lookupAborted();
       if (error instanceof FrenchDictionaryError) throw error;
       throw new FrenchDictionaryError("NETWORK_ERROR", kind === "api" ? "暂时无法连接欧路 API，请检查网络。" : "暂时无法连接在线词典，请检查网络。");
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener("abort", cancel);
     }
   }
 
-  async lookup(value) {
+  async lookup(value, { signal } = {}) {
+    if (signal?.aborted) throw lookupAborted();
     const query = normalizeFrenchQuery(value);
     const cached = this.cache.get(query);
     if (cached && this.now() - cached.time < CACHE_TTL_MS) return copyEntry(cached.entry);
     this.cache.delete(query);
-    const response = await this.request({ url: dictionaryUrl(query), method: "GET" }, "dictionary");
+    const response = await this.request({ url: dictionaryUrl(query), method: "GET" }, "dictionary", { signal });
+    if (signal?.aborted) throw lookupAborted();
     let entry;
     try {
       entry = parseFrenchDictionaryHtml(response.text, query, this.parseHtml);
@@ -258,7 +274,8 @@ class FrenchDictionaryService {
     return copyEntry(entry);
   }
 
-  async authorizedRequest(path, method, body, { allowNotFound = false } = {}) {
+  async authorizedRequest(path, method, body, { allowNotFound = false, signal } = {}) {
+    if (signal?.aborted) throw lookupAborted();
     let token;
     try { token = String(await this.getToken() || "").trim(); } catch {
       throw new FrenchDictionaryError("AUTH_REQUIRED", "无法读取欧路 API Token，请检查插件设置。");
@@ -272,7 +289,7 @@ class FrenchDictionaryService {
       method,
       headers: { Authorization: /^NIS/i.test(token) ? token : `NIS ${token}`, "Content-Type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
-    }, "api", { allowNotFound });
+    }, "api", { allowNotFound, signal });
     if (allowNotFound && Number(response.status) === 404) return null;
     if (response.status === 204) return {};
     try {
@@ -302,11 +319,11 @@ class FrenchDictionaryService {
     return { ok: true, message: "已加入法语生词本。" };
   }
 
-  async isWordInWordbook(value, categoryId = "0") {
+  async isWordInWordbook(value, categoryId = "0", { signal } = {}) {
     const word = normalizeFrenchQuery(value);
     const category = normalizeWordbookId(categoryId);
     const params = new URLSearchParams({ language: "fr", word });
-    const result = await this.authorizedRequest(`/studylist/word?${params}`, "GET", undefined, { allowNotFound: true });
+    const result = await this.authorizedRequest(`/studylist/word?${params}`, "GET", undefined, { allowNotFound: true, signal });
     if (result === null) return false;
     // The official example is a top-level word object; its field table also
     // describes a data wrapper. Read either form without caching account state.

@@ -26,6 +26,7 @@ const DISABLED_FEATURES = Object.freeze([
 ]);
 
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+const MAX_CATALOG_PAGES = 100;
 
 class CodexRuntimeError extends Error {
   constructor(code, message, details = {}) {
@@ -258,10 +259,14 @@ class CodexAppServerRuntime {
     });
     this.assertExternalCapabilitiesDisabled();
     const activeThreadId = prepared.thread.id;
+    const client = this.client;
+    if (this.closed || !client || client.closed) {
+      throw this.rememberError(new CodexRuntimeError("AppServerExited", "本地 Agent 已关闭。"));
+    }
     this.pendingTurnStarts.set(activeThreadId, (this.pendingTurnStarts.get(activeThreadId) || 0) + 1);
     let response;
     try {
-      response = await this.client.request("turn/start", {
+      response = await client.request("turn/start", {
         threadId: activeThreadId,
         input: [{ type: "text", text: normalizedPrompt }],
         approvalPolicy: "never",
@@ -272,12 +277,16 @@ class CodexAppServerRuntime {
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(effectiveReasoningEffort ? { effort: effectiveReasoningEffort } : {}),
       });
+      // Exit can arrive in the same stdout cycle as the start response.
+      if (this.closed || client.closed || client !== this.client) {
+        throw new CodexRuntimeError("AppServerExited", "本地 Agent 在启动解读时已关闭。");
+      }
     } catch (error) {
       this.releasePendingTurnStart(activeThreadId);
       throw this.rememberError(this.mapProtocolError(error, "TurnFailed"));
     }
     const turnId = response?.turn?.id;
-    if (!turnId) {
+    if (typeof turnId !== "string" || !turnId.trim()) {
       this.releasePendingTurnStart(activeThreadId);
       throw this.rememberError(new CodexRuntimeError(
         "AppServerIncompatible",
@@ -290,7 +299,7 @@ class CodexAppServerRuntime {
       const timeout = setTimeout(() => {
         this.handleTurnTimeout(key);
       }, this.turnTimeoutMs);
-      this.activeTurns.set(key, {
+      const active = {
         key,
         threadId: activeThreadId,
         turnId,
@@ -300,12 +309,10 @@ class CodexAppServerRuntime {
         resolve,
         reject,
         timeout,
-      });
-      onEvent({
-        type: "started",
-        threadId: activeThreadId,
-        turnId,
-      });
+      };
+      this.activeTurns.set(key, active);
+      if (this.externalCapabilityError) this.stopTurnWithError(key, this.externalCapabilityError);
+      else this.emit(active, { type: "started" });
       this.replayEarlyTurnEvents(activeThreadId, turnId);
     });
     this.releasePendingTurnStart(activeThreadId);
@@ -355,6 +362,11 @@ class CodexAppServerRuntime {
       ));
     }
     validateRestrictedThread(response, this.vaultRoot);
+    if (response.thread.id !== threadId) {
+      throw this.rememberError(new CodexRuntimeError(
+        "ThreadUnavailable", "Codex 恢复了不同的会话，已停止请求，请新建解读。"
+      ));
+    }
     return response;
   }
 
@@ -389,6 +401,7 @@ class CodexAppServerRuntime {
         : await this.startThread({ baseInstructions, model, researchEnabled, allowSkillRead });
       this.assertExternalCapabilitiesDisabled();
       await this.assertAppsIsolated(response.thread.id);
+      this.assertExternalCapabilitiesDisabled();
       this.diagnostics.disallowedCapabilitiesIsolated = true;
       return response;
     };
@@ -417,40 +430,32 @@ class CodexAppServerRuntime {
     };
   }
 
+  async *catalogPages(method, params) {
+    const seenCursors = new Set();
+    let cursor = null;
+    do {
+      const response = await this.client.request(method, {
+        ...params, ...(cursor ? { cursor } : {}), limit: 100,
+      });
+      if (!Array.isArray(response?.data) || (response.nextCursor != null && typeof response.nextCursor !== "string")) {
+        throw new CodexRuntimeError("AppServerIncompatible", `Codex App Server 返回了无效的 ${method} 列表。`);
+      }
+      yield response.data;
+      cursor = response.nextCursor?.trim();
+      if (cursor && (seenCursors.has(cursor) || seenCursors.size + 1 >= MAX_CATALOG_PAGES)) {
+        throw new CodexRuntimeError("AppServerIncompatible", `Codex App Server 的 ${method} 分页游标重复或页数超限。`);
+      }
+      if (cursor) seenCursors.add(cursor);
+    } while (cursor);
+  }
+
   async listModels() {
     await this.ensureServer();
     const rawModels = [];
-    const seenCursors = new Set();
-    let cursor = null;
     try {
-      do {
-        const response = await this.client.request("model/list", {
-          ...(cursor ? { cursor } : {}),
-          includeHidden: false,
-          limit: 100,
-        });
-        if (!Array.isArray(response?.data)) {
-          throw new CodexRuntimeError(
-            "AppServerIncompatible",
-            "Codex App Server 没有返回有效的模型列表。"
-          );
-        }
-        rawModels.push(...response.data);
-        const nextCursor = typeof response.nextCursor === "string"
-          && response.nextCursor.trim()
-          ? response.nextCursor.trim()
-          : null;
-        if (nextCursor && seenCursors.has(nextCursor)) {
-          throw new CodexRuntimeError(
-            "AppServerIncompatible",
-            "Codex App Server 返回了重复的模型分页游标。"
-          );
-        }
-        if (nextCursor) {
-          seenCursors.add(nextCursor);
-        }
-        cursor = nextCursor;
-      } while (cursor);
+      for await (const models of this.catalogPages("model/list", { includeHidden: false })) {
+        rawModels.push(...models);
+      }
       return normalizeCodexModelCatalog(rawModels);
     } catch (error) {
       throw this.rememberError(this.mapProtocolError(error, "ModelDiscoveryFailed"));
@@ -513,29 +518,23 @@ class CodexAppServerRuntime {
   }
 
   async assertAppsIsolated(threadId) {
+    let hasPage = false;
     try {
-      const apps = await this.client.request("app/list", {
-        threadId,
-        forceRefetch: false,
-        limit: 100,
-      });
-      const exposedApps = (apps?.data || []).filter((app) => (
-        app?.isEnabled !== false && app?.isAccessible === true
-      ));
-      if (exposedApps.length > 0) {
-        throw new CodexRuntimeError(
-          "ExternalToolsAvailable",
-          "无法确认本次解读已隔离 Apps，因此没有启动 Agent 回合。",
-          { exposedAppIds: exposedApps.map((app) => app.id).filter(Boolean) }
-        );
+      for await (const apps of this.catalogPages("app/list", { threadId, forceRefetch: false })) {
+        hasPage = true;
+        const exposedApps = apps.filter((app) => app?.isEnabled !== false && app?.isAccessible !== false);
+        if (exposedApps.length > 0) {
+          throw new CodexRuntimeError(
+            "ExternalToolsAvailable",
+            "无法确认本次解读已隔离 Apps，因此没有启动 Agent 回合。",
+            { exposedAppIds: exposedApps.map((app) => app?.id).filter(Boolean) }
+          );
+        }
       }
     } catch (error) {
-      if (error instanceof CodexRuntimeError) {
-        throw this.rememberError(error);
-      }
-      if (!(error instanceof AppServerProtocolError && error.rpcCode === -32601)) {
-        throw this.rememberError(this.mapProtocolError(error, "AppServerIncompatible"));
-      }
+      // Preserve legacy method-not-found handling, but never ignore a partial catalog.
+      if (!hasPage && error instanceof AppServerProtocolError && error.rpcCode === -32601) return;
+      throw this.rememberError(this.mapProtocolError(error, "AppServerIncompatible"));
     }
   }
 
@@ -561,13 +560,10 @@ class CodexAppServerRuntime {
         "本地 Agent 尝试启动已禁用的外部工具，本次解读已停止。"
       );
       this.externalCapabilityError = this.rememberError(error);
+      this.diagnostics.disallowedCapabilitiesIsolated = false;
       for (const [key, active] of this.activeTurns.entries()) {
         if (!threadId || active.threadId === threadId) {
-          void this.client?.request("turn/interrupt", {
-            threadId: active.threadId,
-            turnId: active.turnId,
-          }).catch(() => {});
-          this.finishTurnWithError(key, error);
+          this.stopTurnWithError(key, error);
         }
       }
       return;
@@ -647,6 +643,12 @@ class CodexAppServerRuntime {
     this.earlyTurnEventBytes = 0;
   }
 
+  emit(active, event) {
+    // Closing a view must not prevent settlement or disrupt other conversations.
+    try { active.onEvent({ threadId: active.threadId, turnId: active.turnId, ...event }); }
+    catch { this.diagnostics.eventCallbackFailed = true; }
+  }
+
   applyTurnEvent(message, active) {
     if (!active) {
       return;
@@ -667,12 +669,10 @@ class CodexAppServerRuntime {
       }
       active.textBytes += bytes;
       active.text += delta;
-      active.onEvent({
+      this.emit(active, {
         type: "delta",
         delta,
         text: active.text,
-        threadId: active.threadId,
-        turnId: active.turnId,
       });
       return;
     }
@@ -692,12 +692,10 @@ class CodexAppServerRuntime {
           : completedText;
         active.text = completedText;
         active.textBytes = bytes;
-        active.onEvent({
+        this.emit(active, {
           type: "delta",
           delta,
           text: active.text,
-          threadId: active.threadId,
-          turnId: active.turnId,
         });
       }
       return;
@@ -727,12 +725,10 @@ class CodexAppServerRuntime {
       }
       clearTimeout(active.timeout);
       this.activeTurns.delete(active.key);
-      active.onEvent({
+      this.emit(active, {
         type: "completed",
         status,
         text: active.text,
-        threadId: active.threadId,
-        turnId: active.turnId,
       });
       active.resolve({
         threadId: active.threadId,
@@ -826,13 +822,11 @@ class CodexAppServerRuntime {
     clearTimeout(active.timeout);
     this.activeTurns.delete(key);
     this.rememberError(error);
-    active.onEvent({
+    this.emit(active, {
       type: "failed",
       code: error.code,
       message: error.message,
       text: active.text,
-      threadId: active.threadId,
-      turnId: active.turnId,
     });
     active.reject(error);
   }
@@ -970,17 +964,18 @@ const validateInitializeResponse = (response) => {
 
 const validateRestrictedThread = (response, vaultRoot) => {
   const sandbox = response?.sandbox;
-  const readOnly = sandbox === "read-only" || sandbox?.type === "readOnly";
-  const roots = Array.isArray(response?.runtimeWorkspaceRoots)
-    ? response.runtimeWorkspaceRoots.map((root) => path.resolve(root))
-    : [];
-  const rootsAreRestricted = roots.length === 0
-    || (roots.length === 1 && roots[0] === vaultRoot);
+  const readOnly = sandbox === "read-only"
+    || (sandbox?.type === "readOnly" && (sandbox.networkAccess === undefined || sandbox.networkAccess === false));
+  const isVault = (directory) => typeof directory === "string"
+    && path.isAbsolute(directory) && path.resolve(directory) === vaultRoot;
+  const roots = response?.runtimeWorkspaceRoots ?? [];
+  const rootsAreRestricted = Array.isArray(roots)
+    && (roots.length === 0 || (roots.length === 1 && isVault(roots[0])));
   if (
-    !response?.thread?.id
+    typeof response?.thread?.id !== "string" || !response.thread.id.trim()
     || response.approvalPolicy !== "never"
     || !readOnly
-    || path.resolve(String(response.cwd || "")) !== vaultRoot
+    || !isVault(response.cwd)
     || !rootsAreRestricted
   ) {
     throw new CodexRuntimeError(

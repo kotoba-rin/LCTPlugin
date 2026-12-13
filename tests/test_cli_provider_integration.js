@@ -236,6 +236,17 @@ const run = async () => {
   assert.strictEqual(switching.settings.segmentAiConversations[0].threadId, "codex-thread");
   assert.strictEqual(switching.settings.segmentAiConversations[0].draft, "停止时最后保存的草稿");
 
+  const lateDraft = makePlugin();
+  lateDraft.initializeSegmentAi();
+  lateDraft.segmentAiRuntime.onShutdown = async () => {
+    lateDraft.segmentAiWorkspaceStore.data.conversations[0].draft = "切换期间输入";
+    lateDraft.scheduleSegmentAiWorkspacePersist();
+  };
+  await lateDraft.setSegmentAiProvider("claude");
+  assert.deepStrictEqual(lateDraft.settings.segmentAiConversations, [], "a queued Codex draft cannot enter Claude history");
+  await lateDraft.setSegmentAiProvider("codex");
+  assert.strictEqual(lateDraft.settings.segmentAiConversations[0].draft, "切换期间输入");
+
   const rapidSwitch = makePlugin();
   rapidSwitch.initializeSegmentAi();
   const rapidOldRuntime = rapidSwitch.segmentAiRuntime;
@@ -280,6 +291,46 @@ const run = async () => {
   await pathPlugin.setSegmentAiCliPath("codex", " /other/codex ");
   assert.strictEqual(pathPlugin.resetCalls, 1);
   assert.strictEqual(pathPlugin.saveCalls, savedAfterPathChange);
+
+  const changingPath = makePlugin();
+  changingPath.initializeSegmentAi();
+  const beforeChange = changingPath.segmentAiRuntime;
+  changingPath.settings.segmentAiModelCatalog = [{ model: "known" }];
+  changingPath.saveSettings = async () => { throw new Error("write failed"); };
+  await assert.rejects(changingPath.setSegmentAiCliPath("codex", "/new/codex"), /write failed/);
+  assert.strictEqual(changingPath.getSegmentAiCliPath(), "/custom/codex", "a failed save must leave the active CLI unchanged");
+  assert.deepStrictEqual(changingPath.settings.segmentAiModelCatalog, [{ model: "known" }]);
+  assert.strictEqual(changingPath.segmentAiRuntime, beforeChange);
+  changingPath.saveSettings = async () => {};
+  changingPath.segmentAiWorkspaceStore.data.conversations[0].draft = "未落盘草稿";
+  changingPath.scheduleSegmentAiWorkspacePersist();
+  await changingPath.setSegmentAiCliPath("codex", "/new/codex");
+  assert.strictEqual(changingPath.segmentAiRuntime.options.cliPath, "/new/codex");
+  assert.strictEqual(changingPath.segmentAiWorkspaceStore.data.conversations[0].draft, "未落盘草稿");
+  assert.strictEqual(changingPath.segmentAiEphemeralPersistTimer, null);
+
+  const writing = makePlugin();
+  delete writing.saveSettings;
+  const writes = [];
+  let finishFirst;
+  writing.saveData = async (settings) => {
+    writes.push(settings.segmentAiModel);
+    if (writes.length === 1) await new Promise((resolve) => { finishFirst = resolve; });
+  };
+  const slowSave = writing.saveSettings();
+  await new Promise((resolve) => setImmediate(resolve));
+  writing.settings.segmentAiModel = "newer";
+  const newSave = writing.saveSettings();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepStrictEqual(writes, ["codex-model"], "settings writes must never overlap");
+  finishFirst();
+  await Promise.all([slowSave, newSave]);
+  assert.deepStrictEqual(writes, ["codex-model", "newer"]);
+  writing.saveData = async () => { throw new Error("disk full"); };
+  await assert.rejects(writing.saveSettings(), /disk full/);
+  writing.saveData = async () => writes.push("recovered");
+  await writing.saveSettings();
+  assert.strictEqual(writes.at(-1), "recovered");
 
   // Exercise startup migration through the plugin, with UI registration stubbed.
   const startup = Object.create(PluginClass.prototype);

@@ -89,7 +89,7 @@ const run = async () => {
   assert.deepStrictEqual(mock.sessions[0].options, { cache: false });
   assert.deepStrictEqual(mock.sessions[0].proxies, [{ mode: "fixed_servers", proxyRules: "http://127.0.0.1:7890", proxyBypassRules: "<-loopback>" }]);
   assert.strictEqual(mock.requests[0].options.session, mock.sessions[0]);
-  assert.strictEqual(mock.requests[0].options.redirect, "follow");
+  assert.strictEqual(mock.requests[0].options.redirect, "error", "authenticated requests may not follow redirects");
   assert.strictEqual(mock.requests[0].options.useSessionCookies, false);
   assert.strictEqual(mock.requests[0].options.headers["Content-Type"], "application/json");
   assert.deepStrictEqual(mock.requests[0].writes, ['{"word":"être"}']);
@@ -102,6 +102,7 @@ const run = async () => {
   assert.throws(() => binary.json, SyntaxError, "binary content must not be eagerly parsed as JSON");
   assert.deepStrictEqual([...mock.requests[1].writes[0]], [5, 6]);
   assert.deepStrictEqual(mock.requests[1].options.headers, { "content-type": "application/octet-stream" });
+  assert.strictEqual(mock.requests[1].options.redirect, "follow", "public dictionary redirects remain supported");
   assert.strictEqual(mock.sessions.length, 1, "unchanged proxy reuses its configured session");
 
   settings.pluginHttpProxyUrl = "https://proxy.example:443";

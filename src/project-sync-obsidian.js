@@ -1,7 +1,7 @@
 const { createHash, randomBytes } = require("crypto");
 const fs = require("fs");
 const nodePath = require("path");
-const { isTextPath } = require("./project-sync/base-cache");
+const { isTextPath } = require("./project-sync/validation");
 
 const digest = (bytes) => bytes === null ? null : createHash("sha256").update(bytes).digest("hex");
 const arrayBuffer = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);

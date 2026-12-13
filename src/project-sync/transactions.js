@@ -13,9 +13,15 @@ const localChangesError = (path, reason = "changed_during_sync") => Object.assig
 });
 const assertUnchanged = async (storage, path, expectedHash) => {
   if (await storage.hasUnsavedChanges?.(path, expectedHash)) throw localChangesError(path, "unsaved_changes");
-  if (await readHash(storage, path) !== expectedHash) throw localChangesError(path);
+  const bytes = await readBytes(storage, path);
+  if (digest(bytes) !== expectedHash) throw localChangesError(path);
+  return bytes;
 };
 const backupPathFor = (stateDir, id, path) => `${stateDir}/transactions/${id}/backup/${sha256(Buffer.from(path))}.bin`;
+const progressPathFor = (stateDir, id) => `${stateDir}/progress-${id}.json`;
+const writeProgress = async (storage, stateDir, journal, count) => {
+  if (journal.tracksProgress) await storage.write(progressPathFor(stateDir, journal.id), encodeJson(count));
+};
 const compareAndWrite = async (storage, path, expectedHash, data) => {
   if (storage.compareAndWrite) return storage.compareAndWrite(path, expectedHash, data);
   if (await readHash(storage, path) !== expectedHash) return false;
@@ -24,7 +30,10 @@ const compareAndWrite = async (storage, path, expectedHash, data) => {
   return true;
 };
 const removeIfPresent = async (storage, path) => {
-  if (await storage.read(path) != null) await storage.remove(path);
+  // The vault adapter checks existence. Avoid loading entire PDFs or backups
+  // into memory again just to discard them.
+  try { await storage.remove(path); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
 };
 const emptyState = () => ({ schema_version: 2, version: null, manifest_sha256: null, files: {}, conflicts: [], local_deletions: {} });
 const validateState = (state) => {
@@ -49,6 +58,7 @@ const readState = async (storage, path) => {
 const validateJournal = (journal, stateDir) => {
   if (journal?.schema_version !== 1 || !Array.isArray(journal.entries) || !/^[a-zA-Z0-9-]+$/.test(journal.id || "")) throw new Error("同步恢复记录损坏，已停止同步。");
   if (journal.phase !== undefined && journal.phase !== "cleanup") throw new Error("同步恢复记录阶段无效。");
+  if (journal.tracksProgress !== undefined && typeof journal.tracksProgress !== "boolean") throw new Error("同步恢复进度标记无效。");
   validateState(journal.previous_state);
   for (const entry of journal.entries) {
     validateContentPath(entry.path);
@@ -61,8 +71,9 @@ const validateJournal = (journal, stateDir) => {
 };
 const cleanupTransaction = async (storage, stateDir, journal) => {
   for (const entry of journal.entries) {
-    await removeIfPresent(storage, entry.backupPath);
+    if (entry.beforeHash !== null) await removeIfPresent(storage, entry.backupPath);
   }
+  if (journal.tracksProgress) await removeIfPresent(storage, progressPathFor(stateDir, journal.id));
   await removeIfPresent(storage, `${stateDir}/journal.json`);
 };
 const restorePreviousState = async (storage, stateDir, state) => {
@@ -70,10 +81,10 @@ const restorePreviousState = async (storage, stateDir, state) => {
   await storage.write(`${stateDir}/conflicts.json`, encodeJson({ version: state.version,
     generated_at: state.synced_at || null, conflicts: state.conflicts || [] }));
 };
-const rollbackTransaction = async (storage, stateDir, journal) => {
+const rollbackTransaction = async (storage, stateDir, journal, attempted = journal.entries.length) => {
   const preserved = new Set();
   const backups = [];
-  for (const entry of [...journal.entries].reverse()) {
+  for (const entry of journal.entries.slice(0, attempted).reverse()) {
     if (entry.skipped) continue;
     const currentHash = await readHash(storage, entry.path);
     if (currentHash === entry.beforeHash) continue;
@@ -106,35 +117,45 @@ const recoverTransaction = async (storage, stateDir, onProgress) => {
   let current = null;
   try { current = await readState(storage, `${stateDir}/state.json`); } catch { /* The journal restores an interrupted state write. */ }
   if (current?.last_transaction !== journal.id) {
-    return rollbackTransaction(storage, stateDir, journal);
+    let attempted = journal.entries.length;
+    if (journal.tracksProgress) {
+      const progress = await readBytes(storage, progressPathFor(stateDir, journal.id));
+      attempted = progress && parseJson(progress, "同步恢复进度");
+      if (!Number.isSafeInteger(attempted) || attempted < 0 || attempted > journal.entries.length) throw new Error("同步恢复进度无效，已停止同步。");
+    }
+    return rollbackTransaction(storage, stateDir, journal, attempted);
   }
   await cleanupTransaction(storage, stateDir, journal);
 };
 
-const prepareTransaction = async (storage, stateDir, plans, state, latest, signal, { rejectChanged = false } = {}) => {
+const prepareTransaction = async (storage, stateDir, plans, state, latest, signal) => {
   const id = `${Date.now()}-${randomBytes(6).toString("hex")}`;
-  const entries = [];
-  for (const plan of plans.filter((entry) => entry.action !== "skip")) {
-    checkCancelled(signal);
-    if (rejectChanged) await assertUnchanged(storage, plan.path, plan.beforeHash);
-  }
-  for (const plan of plans.filter((entry) => ["add", "update", "merge", "resolve", "delete"].includes(entry.action))) {
-    checkCancelled(signal);
-    const before = await readBytes(storage, plan.path);
-    if (digest(before) !== plan.beforeHash) {
-      if (rejectChanged) throw localChangesError(plan.path);
-      plan.action = "conflict";
-      plan.kind = "changed_during_sync";
-      continue;
-    }
-    const backupPath = backupPathFor(stateDir, id, plan.path);
-    if (before !== null) await storage.write(backupPath, before);
-    entries.push({ path: plan.path, beforeHash: plan.beforeHash, afterHash: Object.hasOwn(plan, "afterHash") ? plan.afterHash : plan.file?.sha256 || null, backupPath });
-  }
-  const journal = { schema_version: 1, id, version: latest.version, previous_state: state, entries };
+  const entries = plans.filter((plan) => ["add", "update", "resolve", "delete"].includes(plan.action))
+    .map((plan) => ({ path: plan.path, beforeHash: plan.beforeHash,
+      afterHash: Object.hasOwn(plan, "afterHash") ? plan.afterHash : plan.file?.sha256 || null,
+      backupPath: backupPathFor(stateDir, id, plan.path) }));
+  const journal = { schema_version: 1, id, version: latest.version, previous_state: state, entries, tracksProgress: entries.length > 1 };
+  const journalPath = `${stateDir}/journal.json`;
+  const backups = entries.filter((entry) => entry.beforeHash !== null);
   checkCancelled(signal);
-  await storage.write(`${stateDir}/journal.json`, encodeJson(journal));
+  // Until the journal is atomically replaced, a restart must only clean up
+  // private backups. No project file has been touched yet.
+  const needsCleanup = backups.length > 0 || journal.tracksProgress;
+  if (needsCleanup) await storage.write(journalPath, encodeJson({ ...journal, phase: "cleanup", entries: backups }));
+  try {
+    for (const entry of entries) {
+      checkCancelled(signal);
+      const before = await assertUnchanged(storage, entry.path, entry.beforeHash);
+      if (before !== null) await storage.write(entry.backupPath, before);
+    }
+    checkCancelled(signal);
+    await writeProgress(storage, stateDir, journal, 0);
+    await storage.write(journalPath, encodeJson(journal));
+  } catch (error) {
+    if (needsCleanup) await cleanupTransaction(storage, stateDir, journal);
+    throw error;
+  }
   return journal;
 };
 
-module.exports = { readBytes, digest, readHash, localChangesError, assertUnchanged, backupPathFor, compareAndWrite, removeIfPresent, emptyState, validateState, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction };
+module.exports = { readBytes, digest, readHash, localChangesError, assertUnchanged, backupPathFor, compareAndWrite, removeIfPresent, emptyState, validateState, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction, writeProgress };

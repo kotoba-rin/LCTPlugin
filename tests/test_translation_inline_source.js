@@ -127,6 +127,19 @@ const filled = replaceTranslationSegment(untranslated, emptySnapshot, newTransla
 assert.strictEqual(filled, untranslated.replace("<!-- untranslated -->", newTranslation));
 assert.ok(!filled.includes("<!-- untranslated -->"));
 assert.strictEqual(readTranslationSegment(filled, "s8-01-0001").markdown, newTranslation);
+const protectedFootnote = "[^1]: 脚注。\n    示例 <!-- untranslated --> 不属于正文。";
+const nextSegment = "<!-- id: s8-01-0002 -->\n\n<!-- untranslated -->";
+for (const [body, expected] of [
+  ["", "新译文。\n\n"],
+  ["<!-- untranslated -->\n\n", "新译文。\n\n"],
+  ["已有正文。\n\n<!-- untranslated -->\n\n", "新译文。\n\n\n\n"],
+]) {
+  const before = `<!-- id: s8-01-0001 -->\n\n${body}${protectedFootnote}\n\n${nextSegment}`;
+  const after = replaceTranslationSegment(before, readTranslationSegment(before, "s8-01-0001"), "新译文。");
+  assert.strictEqual(after, `<!-- id: s8-01-0001 -->\n\n${expected}${protectedFootnote}\n\n${nextSegment}`,
+    "only placeholders in the edited body may be filled or removed");
+  assert.strictEqual(readTranslationSegment(after, "s8-01-0001").markdown, "新译文。");
+}
 const gluedNotes = "<!-- id: s8-01-0001 -->\n\n末句。## Notes\n\n[^1]: 课后脚注。\n";
 assert.strictEqual(readTranslationSegment(gluedNotes, "s8-01-0001").markdown, "末句。");
 console.log("translation inline source tests passed");

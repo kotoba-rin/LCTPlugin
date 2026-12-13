@@ -1,8 +1,7 @@
 const { readBytes, digest, readState } = require("./transactions");
-const { decodeText } = require("./text-merge");
 const { referencedAssets, createAssetIndex } = require("./catalog");
 const { checkCancelled } = require("./downloads");
-const { isKnowledgePath } = require("./validation");
+const { isKnowledgePath, decodeText } = require("./validation");
 
 const labels = { not_synced: "未同步", synced: "已同步", update: "有更新", missing_assets: "附件待补齐", modified: "本地已修改" };
 

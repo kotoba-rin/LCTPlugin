@@ -5,10 +5,14 @@ import { fileURLToPath } from "node:url";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const manifest = JSON.parse(await readFile(join(root, "manifest.json"), "utf8"));
 const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"));
 const versions = JSON.parse(await readFile(join(root, "versions.json"), "utf8"));
 
 if (!/^\d+\.\d+\.\d+$/.test(manifest.version) || pkg.version !== manifest.version) {
   throw new Error("package.json and manifest.json must have the same x.y.z version.");
+}
+if (lock.version !== pkg.version || lock.packages?.[""]?.version !== pkg.version) {
+  throw new Error("Both package-lock.json versions must match package.json.");
 }
 if (versions[manifest.version] !== manifest.minAppVersion) {
   throw new Error("versions.json must include this version and its minAppVersion.");

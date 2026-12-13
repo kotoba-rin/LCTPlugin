@@ -476,6 +476,13 @@ try {
       content: "中文译文。",
     }
   );
+  plugin.segmentPreviewCache.clear();
+  const readPreview = plugin.app.vault.cachedRead;
+  plugin.app.vault.cachedRead = async () => { throw new Error("temporary read failure"); };
+  await assert.rejects(plugin.loadSegmentPreviewContent("s8-06-0009", originalPreviewFile.path), /temporary read failure/);
+  plugin.app.vault.cachedRead = readPreview;
+  assert.strictEqual((await plugin.loadSegmentPreviewContent("s8-06-0009", originalPreviewFile.path)).content,
+    "Texte français.", "a temporary failure must not poison future previews");
   assert.strictEqual(
     plugin.segmentPreviewContent(
       "<!-- id: s8-11-0041 -->\n\n[[notes/s8-11-0041|阅读笔记]]\n\n这里是真正的译文。",

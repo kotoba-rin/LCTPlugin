@@ -131,6 +131,28 @@ async function bulkTests() {
   const noEntries = await create(new Storage(), release({ [unused]: contents[unused] }, "empty", [])).syncAllKnowledgeEntries();
   assert.strictEqual(noEntries.completedEntries, 0);
   assert.strictEqual(noEntries.downloadedFiles, 0);
+
+  // Count reads of an unrelated file, including catalog creation. Adding
+  // more cards to a single release must not rescan its entire asset list.
+  const pathReadsForBatch = async (count) => {
+    const cards = Array.from({ length: count }, (_, i) => ({
+      path: `知识库/批量-${i}.md`, title: `卡片 ${i}`, tags: [], excerpt: "",
+    }));
+    const batch = release({
+      ...Object.fromEntries(cards.map(({ path }) => [path, "![[figure.png]]"])),
+      [image]: "figure", [unused]: "unused",
+    }, "batch", cards);
+    const bulk = create(new Storage(), batch);
+    let reads = 0;
+    Object.defineProperty(batch.files.at(-1), "path", { get() { reads += 1; return unused; } });
+    bulk.loadRelease = async () => ({ manifest: batch.value, latest: batch.latest });
+    const synced = await bulk.syncAllKnowledgeEntries();
+    assert.strictEqual(synced.completedEntries, count);
+    assert.strictEqual(synced.downloadedFiles, count + 1);
+    assert.strictEqual(synced.scopePaths.length, count + 1);
+    return reads;
+  };
+  assert.strictEqual(await pathReadsForBatch(20), await pathReadsForBatch(2), "one manifest and attachment index per batch");
 }
 
 async function assetIndexTests() {

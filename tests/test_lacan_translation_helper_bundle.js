@@ -10,6 +10,8 @@ const stylesPath = path.join(pluginDir, "styles.css");
 assert.ok(fs.existsSync(sourcePath), "plugin source entry should be kept under src/");
 
 const main = fs.readFileSync(mainPath, "utf8");
+assert.doesNotMatch(main, /node-diff3|diff3Merge|semanticBlocks|getConflictComparison\(|resolveConflict\(/,
+  "read-only historical reports must not ship the retired merge engine");
 const source = fs.readFileSync(sourcePath, "utf8");
 const styles = fs.readFileSync(stylesPath, "utf8");
 const onloadStart = source.indexOf("async onload()");

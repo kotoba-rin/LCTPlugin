@@ -222,6 +222,9 @@ async function testProtocolAndCliFailures() {
     ["claude", (child) => { child.event({ type: "system", session_id: session }); child.close(); }, "CliProtocolError"],
     ["claude", (child) => { child.event({ type: "result", session_id: session, subtype: "success", result: "" }); child.close(); }, "EmptyAgentResponse"],
     ["claude", (child) => { child.stderr.write("api_key=secret-value failed"); child.close(1); }, "CliTurnFailed"],
+    ["claude", (child) => { child.stderr.write('{"api_key": "secret-value"}'); child.close(1); }, "CliTurnFailed"],
+    ["claude", (child) => { child.event({ type: "result", is_error: true, result: "prompt: secret-value" }); }, "CliTurnFailed"],
+    ["deepseek", (child) => { child.event({ type: "error", message: "token secret-value" }); }, "CliTurnFailed"],
     ["deepseek", (child) => { child.event({ type: "session", sessionId: "no-policy" }); }, "CliPolicyUnavailable"],
     ["deepseek", (child, call) => {
       child.event({ type: "lctp_policy", nonce: deepseekPolicy(call).policy.config.nonce });
@@ -242,6 +245,19 @@ async function testProtocolAndCliFailures() {
   });
   await assert.rejects(runtime.runTurn({ threadId: `claude:${session}`, prompt: "test" }), (error) => error.code === "ThreadUnavailable");
   assert.ok(calls[0].child.signals.length > 0);
+}
+
+async function testBoundedResultCache() {
+  let index = 0;
+  const { runtime } = createRuntime("claude", (child) => {
+    child.event({ type: "result", session_id: String(++index), result: "回答" });
+    child.close();
+  });
+  for (let i = 0; i < 6; i += 1) await runtime.runTurn({ prompt: "test" });
+  assert.strictEqual((await runtime.restoreThread({ threadId: "claude:1" })).status, "unknown");
+  assert.strictEqual((await runtime.restoreThread({ threadId: "claude:6" })).text, "回答");
+  await runtime.shutdown();
+  assert.strictEqual(runtime.completedThreads.size, 0);
 }
 
 async function testInterruptTimeoutAndShutdown() {
@@ -342,6 +358,7 @@ process.stdin.on('end', () => {
   await testDeepSeekPolicyAndLosslessFinal();
   await testDeepSeekCredentialDiagnostics();
   await testProtocolAndCliFailures();
+  await testBoundedResultCache();
   await testInterruptTimeoutAndShutdown();
   await testSpawnFailuresAndUnconfirmedStop();
   await testRealSubprocessUtf8AndStdin();

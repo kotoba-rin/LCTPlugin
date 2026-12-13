@@ -43,39 +43,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-Bundled dependency: node-diff3
-### The MIT License (MIT)
-
-diff function extracted from Project Synchrotron.
-
-For more detail please visit:
-- https://leastfixedpoint.com/tonyg/kcbbs/projects/synchrotron.html
-- https://github.com/tonyg/synchrotron
-
-Copyright (c) 2006, 2008 Tony Garnock-Jones &lt;tonyg@lshift.net&gt;<br/>
-Copyright (c) 2006, 2008 LShift Ltd. &lt;query@lshift.net&gt;<br/>
-Copyright (c) 2019-2026 Bryan Housel &lt;bhousel@gmail.com&gt;<br/>
-
-Permission is hereby granted, free of charge, to any person
-obtaining a copy of this software and associated documentation files
-(the "Software"), to deal in the Software without restriction,
-including without limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of the Software,
-and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
-BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
-ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 */
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
@@ -373,7 +340,7 @@ var require_bilingual_reading_search = __commonJS({
         this.paint();
         if (scroll) this.scrollToMatch();
       }
-      paint() {
+      paint({ activeOnly = false } = {}) {
         const win = this.view.contentRoot().ownerDocument?.defaultView;
         const highlights = win?.CSS?.highlights;
         if (this.highlights && this.highlights !== highlights) {
@@ -381,13 +348,16 @@ var require_bilingual_reading_search = __commonJS({
           this.highlights.delete(this.activeName);
         }
         this.highlights = highlights;
-        highlights?.delete(this.matchName);
-        highlights?.delete(this.activeName);
         if (this.matches.length && highlights && win.Highlight) {
-          const all = new win.Highlight();
-          for (const range of this.matches) all.add(range);
-          highlights.set(this.matchName, all);
+          if (!activeOnly || !highlights.has(this.matchName)) {
+            const all = new win.Highlight();
+            for (const range of this.matches) all.add(range);
+            highlights.set(this.matchName, all);
+          }
           highlights.set(this.activeName, new win.Highlight(this.matches[this.index]));
+        } else {
+          highlights?.delete(this.matchName);
+          highlights?.delete(this.activeName);
         }
         if (this.count) this.count.textContent = `${this.matches.length ? this.index + 1 : 0} / ${this.matches.length}`;
         if (this.previous) this.previous.disabled = !this.matches.length;
@@ -396,7 +366,7 @@ var require_bilingual_reading_search = __commonJS({
       move(direction) {
         if (!this.isOpen || !this.matches.length) return;
         this.index = (this.index + direction + this.matches.length) % this.matches.length;
-        this.paint();
+        this.paint({ activeOnly: true });
         this.scrollToMatch();
       }
       scrollToMatch() {
@@ -865,6 +835,7 @@ var require_french_dictionary_service = __commonJS({
     var CACHE_TTL_MS = 10 * 60 * 1e3;
     var CACHE_LIMIT = 80;
     var MAX_DEFINITION_LENGTH = 2e3;
+    var lookupAborted = () => Object.assign(new Error("取词请求已取消。"), { name: "AbortError" });
     var FrenchDictionaryError = class extends Error {
       constructor(code, message) {
         super(message);
@@ -1042,15 +1013,25 @@ ${text}
         this.now = now;
         this.cache = /* @__PURE__ */ new Map();
       }
-      async request(options, kind, { allowNotFound = false } = {}) {
+      async request(options, kind, { allowNotFound = false, signal } = {}) {
+        if (signal?.aborted) throw lookupAborted();
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        signal?.addEventListener("abort", cancel, { once: true });
         let timeout;
         try {
+          const stopped = new Promise((_, reject) => {
+            controller.signal.addEventListener("abort", () => reject(lookupAborted()), { once: true });
+            timeout = setTimeout(cancel, 15e3);
+          });
           const response = await Promise.race([
-            this.requestUrl({ ...options, throw: false }),
-            new Promise((_, reject) => {
-              timeout = setTimeout(() => reject(new Error("timeout")), 15e3);
-            })
+            this.requestUrl({ ...options, throw: false }, {
+              signal: controller.signal,
+              maxBytes: kind === "dictionary" ? 6e6 : 2e6
+            }),
+            stopped
           ]);
+          if (controller.signal.aborted) throw lookupAborted();
           const status = Number(response?.status);
           if (status >= 200 && status < 300) return response;
           if (kind === "api" && allowNotFound && status === 404) return response;
@@ -1065,18 +1046,22 @@ ${text}
           }
           throw new FrenchDictionaryError("SERVICE_ERROR", kind === "api" ? "欧路 API 请求失败，请稍后再试。" : "在线词典请求失败，请稍后再试。");
         } catch (error) {
+          if (signal?.aborted) throw lookupAborted();
           if (error instanceof FrenchDictionaryError) throw error;
           throw new FrenchDictionaryError("NETWORK_ERROR", kind === "api" ? "暂时无法连接欧路 API，请检查网络。" : "暂时无法连接在线词典，请检查网络。");
         } finally {
           clearTimeout(timeout);
+          signal?.removeEventListener("abort", cancel);
         }
       }
-      async lookup(value) {
+      async lookup(value, { signal } = {}) {
+        if (signal?.aborted) throw lookupAborted();
         const query = normalizeFrenchQuery(value);
         const cached = this.cache.get(query);
         if (cached && this.now() - cached.time < CACHE_TTL_MS) return copyEntry(cached.entry);
         this.cache.delete(query);
-        const response = await this.request({ url: dictionaryUrl(query), method: "GET" }, "dictionary");
+        const response = await this.request({ url: dictionaryUrl(query), method: "GET" }, "dictionary", { signal });
+        if (signal?.aborted) throw lookupAborted();
         let entry;
         try {
           entry = parseFrenchDictionaryHtml(response.text, query, this.parseHtml);
@@ -1088,7 +1073,8 @@ ${text}
         while (this.cache.size > CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value);
         return copyEntry(entry);
       }
-      async authorizedRequest(path, method, body, { allowNotFound = false } = {}) {
+      async authorizedRequest(path, method, body, { allowNotFound = false, signal } = {}) {
+        if (signal?.aborted) throw lookupAborted();
         let token;
         try {
           token = String(await this.getToken() || "").trim();
@@ -1104,7 +1090,7 @@ ${text}
           method,
           headers: { Authorization: /^NIS/i.test(token) ? token : `NIS ${token}`, "Content-Type": "application/json" },
           ...body ? { body: JSON.stringify(body) } : {}
-        }, "api", { allowNotFound });
+        }, "api", { allowNotFound, signal });
         if (allowNotFound && Number(response.status) === 404) return null;
         if (response.status === 204) return {};
         try {
@@ -1132,11 +1118,11 @@ ${text}
         });
         return { ok: true, message: "已加入法语生词本。" };
       }
-      async isWordInWordbook(value, categoryId = "0") {
+      async isWordInWordbook(value, categoryId = "0", { signal } = {}) {
         const word = normalizeFrenchQuery(value);
         const category = normalizeWordbookId(categoryId);
         const params = new URLSearchParams({ language: "fr", word });
-        const result = await this.authorizedRequest(`/studylist/word?${params}`, "GET", void 0, { allowNotFound: true });
+        const result = await this.authorizedRequest(`/studylist/word?${params}`, "GET", void 0, { allowNotFound: true, signal });
         if (result === null) return false;
         const data = Object.hasOwn(result, "data") ? result.data : result;
         if (data === null || Array.isArray(data) && data.length === 0) return false;
@@ -1575,6 +1561,7 @@ var require_french_lookup_popup = __commonJS({
         this.anchorRect = rect;
         this.mode = mode || (lookup.isPhrase && this.plugin.settings.frenchLookupAutoTranslate !== false ? "translation" : "dictionary");
         this.translationAbortController = new AbortController();
+        this.dictionaryAbortController = new AbortController();
         this.dictionaryResult = null;
         this.dictionaryPromise = null;
         this.translationPromise = null;
@@ -1771,7 +1758,8 @@ var require_french_lookup_popup = __commonJS({
         this.sourceEl.textContent = mode === "dictionary" ? "法语助手在线词典" : this.translationSource();
         try {
           if (mode === "dictionary") {
-            if (!this.dictionaryPromise) this.dictionaryPromise = Promise.resolve().then(() => this.service.lookup(lookup.query));
+            const dictionarySignal = this.dictionaryAbortController.signal;
+            this.dictionaryPromise ||= Promise.resolve().then(() => this.service.lookup(lookup.query, { signal: dictionarySignal }));
             const result = await this.dictionaryPromise;
             if (generation !== this.generation || !this.popupEl) return;
             this.dictionaryResult = result;
@@ -1878,7 +1866,7 @@ var require_french_lookup_popup = __commonJS({
         this.syncingWordbook = true;
         this.updateSaveButton();
         try {
-          const saved = await this.service.isWordInWordbook(word, categoryId);
+          const saved = await this.service.isWordInWordbook(word, categoryId, { signal: this.dictionaryAbortController.signal });
           if (!isCurrent() || categoryId !== this.currentWordbookId()) return;
           this.saved = saved;
           this.savedCategoryId = categoryId;
@@ -1944,6 +1932,11 @@ var require_french_lookup_popup = __commonJS({
         this.generation += 1;
         this.translationAbortController?.abort();
         this.translationAbortController = null;
+        this.dictionaryAbortController?.abort();
+        this.dictionaryAbortController = null;
+        this.dictionaryPromise = null;
+        this.dictionaryResult = null;
+        this.translationPromise = null;
         this.popupEl?.remove();
         this.popupEl = null;
         this.lookup = null;
@@ -2397,29 +2390,58 @@ var require_translation_inline_source = __commonJS({
     var { SegmentParser: SegmentParser2 } = require_segment_parser();
     var parser = new SegmentParser2();
     var FOOTNOTE_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\r?\n(?:[ \t]*\r?\n)*(?: {2,}|\t)[^\n]*)*/gm;
-    var NOTE_LINK_RE = /^[ \t]*(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/gm;
+    var NOTE_LINK_RE = /^[ \t]*(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/im;
+    var PROTECTED_RE = new RegExp([FOOTNOTE_RE.source, NOTE_LINK_RE.source, /<!--\s*untranslated\s*-->/.source].join("|"), "gim");
     var SEPARATOR_RE = /^(?:[ \t]*)(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
     function editError(code, message) {
       const error = new Error(message);
       error.code = code;
       return error;
     }
-    function logicalMarkers(source) {
+    function indexTranslationSource(text) {
+      const source = String(text || "");
       const comments = parser.parseComments(source);
       const markers = [];
+      const byId = /* @__PURE__ */ new Map();
+      let cursor = 0;
+      let line = 0;
+      const lineAt = (offset) => {
+        for (; cursor < offset; cursor += 1) {
+          if (source.charCodeAt(cursor) === 10) line += 1;
+        }
+        return line;
+      };
       for (let index = 0; index < comments.length; index += 1) {
         const comment = comments[index];
         const attached = comments[index + 1];
         const attachedGroup = comment.label === "id" && attached && /^\s*$/.test(source.slice(comment.end, attached.start)) && (attached.label === "ids" || attached.label === "id" && attached.ids.length > 1 && attached.ids[0] === comment.ids[0]);
-        markers.push({
+        const end = attachedGroup ? attached.end : comment.end;
+        const marker = {
           primaryId: comment.ids[0],
           ids: parser.mergeIds(comment.ids, attachedGroup ? attached.ids : []),
           start: comment.start,
-          end: attachedGroup ? attached.end : comment.end
-        });
+          end,
+          line: lineAt(comment.start),
+          contentLine: lineAt(end),
+          contentEnd: source.length
+        };
+        if (markers.length) markers.at(-1).contentEnd = marker.start;
+        markers.push(marker);
+        for (const id of marker.ids) byId.set(id, byId.has(id) ? null : marker);
         if (attachedGroup) index += 1;
       }
-      return markers;
+      return {
+        source,
+        markers,
+        readSegment(requestedId) {
+          const id = parser.normalizeId(requestedId);
+          const marker = byId.get(id);
+          if (marker === void 0) throw editError("TranslationSegmentMissing", `找不到译文分段：${id}`);
+          const conflict = marker ? marker.ids.find((alias) => byId.get(alias) !== marker) : id;
+          if (conflict) throw editError("TranslationSegmentConflict", `分段 ID ${conflict} 对应多个段落，无法安全编辑。`);
+          return segmentSnapshot(source, marker, id);
+        }
+      };
     }
     function mergeRanges(ranges) {
       const merged = [];
@@ -2430,14 +2452,14 @@ var require_translation_inline_source = __commonJS({
       }
       return merged;
     }
+    function replacePlaceholders(markdown, replacement) {
+      return markdown.replace(PROTECTED_RE, (match) => match.startsWith("<!--") ? replacement() : match);
+    }
     function protectedRanges(markdown) {
       const ranges = [];
-      const addMatches = (regex) => {
-        for (const match of markdown.matchAll(regex)) ranges.push({ start: match.index, end: match.index + match[0].length });
-      };
-      addMatches(/<!--\s*untranslated\s*-->/gi);
-      addMatches(FOOTNOTE_RE);
-      addMatches(NOTE_LINK_RE);
+      for (const match of markdown.matchAll(PROTECTED_RE)) {
+        ranges.push({ start: match.index, end: match.index + match[0].length });
+      }
       let merged = mergeRanges(ranges);
       const withoutProtected = (start, end) => {
         let cursor = start;
@@ -2466,20 +2488,10 @@ var require_translation_inline_source = __commonJS({
       return mergeRanges(ranges);
     }
     function readTranslationSegment2(text, requestedId) {
-      const source = String(text || "");
-      const normalizedId = parser.normalizeId(requestedId);
-      const markers = logicalMarkers(source);
-      const matches = markers.filter((marker2) => marker2.ids.includes(normalizedId));
-      if (matches.length !== 1) {
-        throw editError(matches.length ? "TranslationSegmentConflict" : "TranslationSegmentMissing", matches.length ? `分段 ID ${normalizedId} 对应多个段落，无法安全编辑。` : `找不到译文分段：${normalizedId}`);
-      }
-      const marker = matches[0];
-      for (const id of marker.ids) {
-        if (markers.filter((candidate) => candidate.ids.includes(id)).length !== 1) {
-          throw editError("TranslationSegmentConflict", `分段 ID ${id} 对应多个段落，无法安全编辑。`);
-        }
-      }
-      const contentEnd = markers[markers.indexOf(marker) + 1]?.start ?? source.length;
+      return indexTranslationSource(text).readSegment(requestedId);
+    }
+    function segmentSnapshot(source, marker, normalizedId) {
+      const { contentEnd, contentLine } = marker;
       const content = source.slice(marker.end, contentEnd);
       const ranges = protectedRanges(content);
       const bodyRanges = [];
@@ -2493,8 +2505,8 @@ var require_translation_inline_source = __commonJS({
         bodyRanges.push({
           start: absoluteStart,
           end: absoluteEnd,
-          startLine: parser.lineAtOffset(source, absoluteStart),
-          endLine: parser.lineAtOffset(source, absoluteEnd)
+          startLine: contentLine + parser.lineAtOffset(content, absoluteStart - marker.end),
+          endLine: contentLine + parser.lineAtOffset(content, absoluteEnd - marker.end)
         });
       };
       let cursor = 0;
@@ -2513,8 +2525,8 @@ var require_translation_inline_source = __commonJS({
         markerText: source.slice(marker.start, marker.end),
         contentStart: marker.end,
         contentEnd,
-        startLine: bodyRanges[0]?.startLine ?? parser.lineAtOffset(source, marker.end),
-        endLine: bodyRanges[bodyRanges.length - 1]?.endLine ?? parser.lineAtOffset(source, marker.end),
+        startLine: bodyRanges[0]?.startLine ?? contentLine,
+        endLine: bodyRanges[bodyRanges.length - 1]?.endLine ?? contentLine,
         bodyRanges,
         markdown
       };
@@ -2574,28 +2586,28 @@ var require_translation_inline_source = __commonJS({
         throw editError("TranslationEditConflict", "译文、注释、建言或分段 ID 已发生变化。请保留当前编辑内容，重新加载后再保存。");
       }
       const replacement = String(replacementMarkdown ?? "").replace(/\r\n/g, "\n").trim();
-      if (/<!--\s*(?:ids?\b|untranslated\b)/i.test(replacement) || /^ {0,3}\[\^[^\]\n]+\]:/m.test(replacement) || Array.from(replacement.matchAll(NOTE_LINK_RE)).length) {
+      if (/<!--\s*(?:ids?\b|untranslated\b)/i.test(replacement) || /^ {0,3}\[\^[^\]\n]+\]:/m.test(replacement) || NOTE_LINK_RE.test(replacement)) {
         throw editError("InvalidTranslationEdit", "请勿在段落内容中加入分段 ID、未翻译标记、全章脚注定义或阅读笔记链接。");
       }
       if (replacement === current.markdown) return source;
       const newline = source.includes("\r\n") ? "\r\n" : "\n";
       const bodyRanges = current.bodyRanges;
       if (!bodyRanges.length) {
-        const content = source.slice(current.contentStart, current.contentEnd);
+        const content2 = source.slice(current.contentStart, current.contentEnd);
         const insertion = replacement.replace(/\n/g, newline);
         let inserted = false;
-        let updated = content.replace(/<!--\s*untranslated\s*-->/gi, () => {
+        let updated2 = replacePlaceholders(content2, () => {
           const value = inserted ? "" : insertion;
           inserted = true;
           return value;
         });
         if (!inserted) {
-          const leading = /^\s*/.exec(content)[0];
-          updated = `${leading || newline + newline}${insertion}${newline}${newline}${content.slice(leading.length)}`;
+          const leading = /^\s*/.exec(content2)[0];
+          updated2 = `${leading || newline + newline}${insertion}${newline}${newline}${content2.slice(leading.length)}`;
         }
-        return source.slice(0, current.contentStart) + updated + source.slice(current.contentEnd);
+        return source.slice(0, current.contentStart) + updated2 + source.slice(current.contentEnd);
       }
-      const pairs = lineMatches(current.markdown, replacement);
+      const pairs = bodyRanges.length > 1 ? lineMatches(current.markdown, replacement) : [];
       const gaps = [];
       let oldOffset = 0;
       for (let index = 0; index < bodyRanges.length - 1; index += 1) {
@@ -2614,19 +2626,18 @@ var require_translation_inline_source = __commonJS({
         cursor = Math.max(cursor, gap.end);
       }
       edited += replacement.slice(cursor);
-      let prefix = source.slice(0, bodyRanges[0].start);
-      if (replacement) prefix = prefix.replace(/<!--\s*untranslated\s*-->/gi, (match, offset) => offset >= current.contentStart ? "" : match);
-      return prefix + edited.replace(/\n/g, newline) + source.slice(bodyRanges[bodyRanges.length - 1].end);
+      const content = source.slice(current.contentStart, bodyRanges[0].start) + edited.replace(/\n/g, newline) + source.slice(bodyRanges.at(-1).end, current.contentEnd);
+      const updated = replacement ? replacePlaceholders(content, () => "") : content;
+      return source.slice(0, current.contentStart) + updated + source.slice(current.contentEnd);
     }
-    module2.exports = { readTranslationSegment: readTranslationSegment2, replaceTranslationSegment: replaceTranslationSegment2 };
+    module2.exports = { indexTranslationSource, readTranslationSegment: readTranslationSegment2, replaceTranslationSegment: replaceTranslationSegment2 };
   }
 });
 
 // src/translation-reading-preview.js
 var require_translation_reading_preview = __commonJS({
   "src/translation-reading-preview.js"(exports2, module2) {
-    var { SegmentParser: SegmentParser2 } = require_segment_parser();
-    var { readTranslationSegment: readTranslationSegment2 } = require_translation_inline_source();
+    var { indexTranslationSource } = require_translation_inline_source();
     var bindings = /* @__PURE__ */ new WeakMap();
     var sourceIndexes = /* @__PURE__ */ new Map();
     var EXCLUDED_TARGETS = [
@@ -2672,41 +2683,40 @@ var require_translation_reading_preview = __commonJS({
     }
     function sourceIndex(source, sourcePath) {
       const cached = sourceIndexes.get(sourcePath);
-      if (cached?.source === source) return cached.comments;
-      const comments = new SegmentParser2().parseComments(source);
-      let offset = 0;
-      let line = 0;
-      for (const comment of comments) {
-        while (offset < comment.start) {
-          if (source.charCodeAt(offset) === 10) line += 1;
-          offset += 1;
-        }
-        comment.line = line;
-      }
+      if (cached?.source === source) return cached;
+      const index = indexTranslationSource(source);
       sourceIndexes.delete(sourcePath);
-      sourceIndexes.set(sourcePath, { source, comments });
+      sourceIndexes.set(sourcePath, index);
       if (sourceIndexes.size > 4) sourceIndexes.delete(sourceIndexes.keys().next().value);
-      return comments;
+      return index;
     }
     function intersectsBody(info, snapshot) {
       return snapshot.bodyRanges.some((range) => range.startLine <= info.lineEnd && range.endLine >= info.lineStart);
     }
     function resolveSnapshot(info, sourcePath, readSegment) {
-      const comments = sourceIndex(info.text, sourcePath);
-      const snapshots = /* @__PURE__ */ new Map();
-      for (let index = 0; index < comments.length; index += 1) {
-        const comment = comments[index];
-        if (comment.line > info.lineEnd) break;
-        if (comments[index + 1]?.line < info.lineStart) continue;
+      const { markers, readSegment: readIndexed } = sourceIndex(info.text, sourcePath);
+      let low = 0;
+      let high = markers.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (markers[mid].line < info.lineStart) low = mid + 1;
+        else high = mid;
+      }
+      let found = null;
+      for (let index = Math.max(0, low - 1); index < markers.length; index += 1) {
+        const { line, primaryId } = markers[index];
+        if (line > info.lineEnd) break;
         let snapshot;
         try {
-          snapshot = readSegment(info.text, comment.ids[0]);
+          snapshot = readSegment ? readSegment(info.text, primaryId) : readIndexed(primaryId);
         } catch (_) {
           continue;
         }
-        if (snapshot?.bodyRanges?.length && intersectsBody(info, snapshot)) snapshots.set(snapshot.primaryId, snapshot);
+        if (!snapshot?.bodyRanges?.length || !intersectsBody(info, snapshot)) continue;
+        if (found) return null;
+        found = snapshot;
       }
-      return snapshots.size === 1 ? snapshots.values().next().value : null;
+      return found;
     }
     function renderedBlock(element) {
       return element?.closest?.(".markdown-preview-section > div") || element;
@@ -2721,7 +2731,7 @@ var require_translation_reading_preview = __commonJS({
       });
       return included.length ? included : [element];
     }
-    function locateTranslationPreviewTarget(event, element, context, { sourcePath, readSegment = readTranslationSegment2 } = {}) {
+    function locateTranslationPreviewTarget(event, element, context, { sourcePath, readSegment } = {}) {
       if (!/^texts\/[^/]+\/translation\/[^/]+\.md$/i.test(String(sourcePath || ""))) return null;
       if (event.button !== void 0 && event.button !== 0) return null;
       const target = asElement(event.target);
@@ -2742,14 +2752,25 @@ var require_translation_reading_preview = __commonJS({
     function bindTranslationPreview2(element, context, options = {}) {
       if (!element?.addEventListener) return () => {
       };
-      const previous = bindings.get(element);
-      if (previous) {
-        previous.context = context;
-        previous.options = options;
-        return previous.cleanup;
+      const binding = bindings.get(element) || { originalTitle: element.getAttribute?.("title") };
+      binding.context = context;
+      binding.options = options;
+      const reset = () => {
+        element.classList?.remove("lacan-translation-editable");
+        element.removeAttribute?.("data-lacan-inline-segment-id");
+        if (binding.originalTitle == null) element.removeAttribute?.("title");
+        else element.setAttribute?.("title", binding.originalTitle);
+      };
+      const info = sectionInfo(context, element);
+      const snapshot = info && resolveSnapshot(info, options.sourcePath, options.readSegment);
+      if (snapshot && !element.closest?.(EXCLUDED_TARGETS)) {
+        element.classList?.add("lacan-translation-editable");
+        element.setAttribute?.("data-lacan-inline-segment-id", snapshot.primaryId);
+        element.setAttribute?.("title", "双击编辑这一整段译文、注释和建言");
+      } else if (binding.cleanup) {
+        reset();
       }
-      const binding = { context, options };
-      const originalTitle = element.getAttribute?.("title");
+      if (binding.cleanup) return binding.cleanup;
       const listener = (event) => {
         const resolved = locateTranslationPreviewTarget(event, element, binding.context, binding.options);
         if (!resolved) return;
@@ -2761,22 +2782,12 @@ var require_translation_reading_preview = __commonJS({
       const cleanup = () => {
         if (bindings.get(element) !== binding) return;
         element.removeEventListener("dblclick", listener, true);
-        element.classList?.remove("lacan-translation-editable");
-        element.removeAttribute?.("data-lacan-inline-segment-id");
-        if (originalTitle === null || originalTitle === void 0) element.removeAttribute?.("title");
-        else element.setAttribute?.("title", originalTitle);
+        reset();
         bindings.delete(element);
       };
       binding.cleanup = cleanup;
       bindings.set(element, binding);
       element.addEventListener("dblclick", listener, true);
-      const info = sectionInfo(context, element);
-      const snapshot = info && resolveSnapshot(info, options.sourcePath, options.readSegment || readTranslationSegment2);
-      if (snapshot && !element.closest?.(EXCLUDED_TARGETS)) {
-        element.classList?.add("lacan-translation-editable");
-        element.setAttribute?.("data-lacan-inline-segment-id", snapshot.primaryId);
-        element.setAttribute?.("title", "双击编辑这一整段译文、注释和建言");
-      }
       return cleanup;
     }
     module2.exports = { bindTranslationPreview: bindTranslationPreview2, locateTranslationPreviewTarget };
@@ -2856,11 +2867,152 @@ var require_pdf_reading = __commonJS({
   }
 });
 
-// src/project-sync/base-cache.js
-var require_base_cache = __commonJS({
-  "src/project-sync/base-cache.js"(exports2, module2) {
+// src/project-sync/validation.js
+var require_validation = __commonJS({
+  "src/project-sync/validation.js"(exports2, module2) {
+    var { createHash } = require("crypto");
+    var DEFAULT_PROJECT_ENDPOINT2 = "https://kotoba-rin.com/wp-json/lctp/v1/project";
+    var CONTENT_ROOTS = /* @__PURE__ */ new Set(["texts", "知识库", "术语表", "assets"]);
+    var ROOT_FILES = /* @__PURE__ */ new Set(["README.md", "LICENSE", "LICENSE.md", "NOTICE.md"]);
+    var EXTENSIONS = /* @__PURE__ */ new Set(["md", "jpeg", "jpg", "png", "gif", "svg", "webp", "avif", "bmp", "tif", "tiff", "emf", "wmf", "pdf", "csv", "txt"]);
+    var HASH_RE = /^[a-f0-9]{64}$/;
+    var VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+    var MAX_FILES = 25e3;
+    var MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+    var MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+    var MAX_FILE_BYTES = 64 * 1024 * 1024;
+    var asBytes = (value) => {
+      if (value instanceof ArrayBuffer) return new Uint8Array(value);
+      if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      throw new Error("同步下载没有返回二进制文件。");
+    };
+    var decodeText = (bytes) => {
+      if (bytes === null || bytes === void 0) return null;
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(asBytes(bytes));
+        return text.includes("\0") ? null : text;
+      } catch {
+        return null;
+      }
+    };
     var isTextPath = (path) => /\.(?:md|txt|csv)$/i.test(path) || path === "LICENSE";
-    module2.exports = { isTextPath };
+    var sha256 = (value) => createHash("sha256").update(asBytes(value)).digest("hex");
+    var encodeJson = (value) => Buffer.from(JSON.stringify(value, null, 2));
+    var parseJson = (value, label) => {
+      try {
+        return JSON.parse(Buffer.from(asBytes(value)).toString("utf8"));
+      } catch {
+        throw new Error(`${label}不是有效的 JSON。`);
+      }
+    };
+    var validateVersion = (value) => {
+      if (typeof value !== "string" || !VERSION_RE.test(value)) throw new Error("无效的文库版本号。");
+      return value;
+    };
+    var validateContentPath = (value) => {
+      if (typeof value !== "string" || !value || value.length > 700 || value.includes("\\") || value.normalize("NFC") !== value) throw new Error("无效的文库文件路径。");
+      const parts = value.split("/");
+      for (const part of parts) {
+        if (!part || part.startsWith(".") || /[<>:"|?*\x00-\x1f]/.test(part) || /[ .]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)) {
+          throw new Error(`不安全的文库文件路径：${value}`);
+        }
+      }
+      if (parts.length === 1 && ROOT_FILES.has(value)) return value;
+      if (parts.length < 2 || !CONTENT_ROOTS.has(parts[0]) || !EXTENSIONS.has(value.split(".").pop().toLowerCase())) {
+        throw new Error(`同步清单包含未授权文件：${value}`);
+      }
+      return value;
+    };
+    var validateUrl = (value, endpointUrl) => {
+      if (typeof value !== "string" || !value.trim()) throw new Error("缺少文库下载地址。");
+      let endpoint;
+      let url;
+      try {
+        endpoint = new URL(endpointUrl);
+        url = new URL(value, endpointUrl);
+      } catch {
+        throw new Error("无效的文库下载地址。");
+      }
+      const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+      if (!localHttp && url.protocol !== "https:" || url.origin !== endpoint.origin || url.username || url.password || url.hash) {
+        throw new Error("文库下载地址必须与同步接口同源，并使用 HTTPS。");
+      }
+      return url.href;
+    };
+    var isKnowledgePath = (path) => typeof path === "string" && /^知识库\/.+\.md$/i.test(path) && !/(?:^|\/)README\.md$/i.test(path);
+    var validateKnowledgeEntries = (value, files) => {
+      if (value === void 0) return void 0;
+      if (!Array.isArray(value) || value.length > MAX_FILES) throw new Error("知识库目录格式或数量无效。");
+      const published = new Map(files.map((file) => [file.path, file]));
+      const seen = /* @__PURE__ */ new Set();
+      const field = (text, limit, required = false) => {
+        if (typeof text !== "string" || [...text].length > limit || required && !text.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) {
+          throw new Error("知识库目录字段无效或超出长度限制。");
+        }
+        return text;
+      };
+      const list = (items, count, length) => {
+        if (!Array.isArray(items) || items.length > count) throw new Error("知识库目录列表无效或超出数量限制。");
+        return [...new Set(items.map((item) => field(item, length, true)))];
+      };
+      return value.map((entry) => {
+        const path = validateContentPath(entry?.path);
+        if (!isKnowledgePath(path) || !published.has(path) || published.get(path).size === 0 || seen.has(path)) throw new Error(`知识库目录路径无效或重复：${path}`);
+        seen.add(path);
+        return {
+          path,
+          title: field(entry.title, 300, true),
+          tags: list(entry.tags, 64, 160),
+          excerpt: field(entry.excerpt, 120),
+          ...entry.aliases === void 0 ? {} : { aliases: list(entry.aliases, 32, 300) }
+        };
+      });
+    };
+    var validateLatest = (value, endpointUrl) => {
+      if (value?.schema_version !== 1 || !HASH_RE.test(value.manifest_sha256 || "")) throw new Error("不支持的文库版本清单。");
+      validateVersion(value.version);
+      if (!Number.isSafeInteger(value.file_count) || value.file_count < 1 || value.file_count > MAX_FILES) throw new Error("文库文件数量超出限制。");
+      const latest = { ...value, manifest_url: validateUrl(value.manifest_url, endpointUrl) };
+      if (value.archive_url) {
+        if (!HASH_RE.test(value.archive_sha256 || "") || !Number.isSafeInteger(value.archive_size) || value.archive_size < 1 || value.archive_size > MAX_ARCHIVE_BYTES) {
+          throw new Error("完整文库下载包超出限制或缺少校验值。");
+        }
+        latest.archive_url = validateUrl(value.archive_url, endpointUrl);
+      }
+      return latest;
+    };
+    var validateManifest = (value, latest, endpointUrl) => {
+      if (value?.schema_version !== 1 || value.version !== latest.version || !Array.isArray(value.files) || value.files.length !== latest.file_count) {
+        throw new Error("文库文件清单与发布版本不一致。");
+      }
+      let total = 0;
+      const names = /* @__PURE__ */ new Map();
+      const files = value.files.map((file) => {
+        const path = validateContentPath(file?.path);
+        const key = path.normalize("NFC").toLocaleLowerCase("en-US");
+        if (names.has(key)) throw new Error(`文库路径重复或在 Windows 上冲突：${path}`);
+        names.set(key, path);
+        if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_FILE_BYTES || !HASH_RE.test(file.sha256 || "")) throw new Error(`文件校验信息无效：${path}`);
+        total += file.size;
+        if (total > MAX_TOTAL_BYTES) throw new Error("文库解压大小超出限制。");
+        return { path, size: file.size, sha256: file.sha256, url: validateUrl(file.url, endpointUrl) };
+      });
+      const directorySpellings = /* @__PURE__ */ new Map();
+      for (const [key, path] of names.entries()) {
+        const parts = key.split("/");
+        const originalParts = path.split("/");
+        for (let i = 1; i < parts.length; i += 1) {
+          if (names.has(parts.slice(0, i).join("/"))) throw new Error("文库清单包含文件与目录路径冲突。");
+          const directoryKey = parts.slice(0, i).join("/");
+          const spelling = originalParts.slice(0, i).join("/");
+          if (directorySpellings.has(directoryKey) && directorySpellings.get(directoryKey) !== spelling) throw new Error("文库目录大小写在 Windows 上冲突。");
+          directorySpellings.set(directoryKey, spelling);
+        }
+      }
+      const knowledgeEntries = validateKnowledgeEntries(value.knowledge_entries, files);
+      return { ...value, files, total_size: total, ...knowledgeEntries === void 0 ? {} : { knowledge_entries: knowledgeEntries } };
+    };
+    module2.exports = { DEFAULT_PROJECT_ENDPOINT: DEFAULT_PROJECT_ENDPOINT2, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
   }
 });
 
@@ -2870,7 +3022,7 @@ var require_project_sync_obsidian = __commonJS({
     var { createHash, randomBytes } = require("crypto");
     var fs = require("fs");
     var nodePath = require("path");
-    var { isTextPath } = require_base_cache();
+    var { isTextPath } = require_validation();
     var digest = (bytes) => bytes === null ? null : createHash("sha256").update(bytes).digest("hex");
     var arrayBuffer = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     var abortError = () => Object.assign(new Error("文库同步已取消。"), { name: "AbortError" });
@@ -3163,7 +3315,7 @@ var require_plugin_http_request = __commonJS({
         const settings = getSettings() || {};
         if (!settings.pluginHttpProxyEnabled) {
           const response = await requestUrl(input);
-          if (signal?.aborted) throw abortError();
+          if (disposed || signal?.aborted) throw abortError();
           checkResponseSize(response.headers, maxBytes);
           if (response.arrayBuffer?.byteLength > maxBytes) throw new Error("插件网络响应超出允许的大小。");
           return response;
@@ -3243,8 +3395,8 @@ var require_plugin_http_request = __commonJS({
               method: options.method || "GET",
               headers,
               session,
-              redirect: "follow",
-              useSessionCookies: false
+              useSessionCookies: false,
+              redirect: Object.keys(headers).some((key) => key.toLowerCase() === "authorization") ? "error" : "follow"
             });
             request.on("error", (error) => finish(error));
             request.on("abort", () => finish(new Error("插件代理请求已中止。")));
@@ -3411,145 +3563,6 @@ views:
   }
 });
 
-// src/project-sync/validation.js
-var require_validation = __commonJS({
-  "src/project-sync/validation.js"(exports2, module2) {
-    var { createHash } = require("crypto");
-    var DEFAULT_PROJECT_ENDPOINT2 = "https://kotoba-rin.com/wp-json/lctp/v1/project";
-    var CONTENT_ROOTS = /* @__PURE__ */ new Set(["texts", "知识库", "术语表", "assets"]);
-    var ROOT_FILES = /* @__PURE__ */ new Set(["README.md", "LICENSE", "LICENSE.md", "NOTICE.md"]);
-    var EXTENSIONS = /* @__PURE__ */ new Set(["md", "jpeg", "jpg", "png", "gif", "svg", "webp", "avif", "bmp", "tif", "tiff", "emf", "wmf", "pdf", "csv", "txt"]);
-    var HASH_RE = /^[a-f0-9]{64}$/;
-    var VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-    var MAX_FILES = 25e3;
-    var MAX_TOTAL_BYTES = 512 * 1024 * 1024;
-    var MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
-    var MAX_FILE_BYTES = 64 * 1024 * 1024;
-    var asBytes = (value) => {
-      if (value instanceof ArrayBuffer) return new Uint8Array(value);
-      if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-      throw new Error("同步下载没有返回二进制文件。");
-    };
-    var sha256 = (value) => createHash("sha256").update(asBytes(value)).digest("hex");
-    var encodeJson = (value) => Buffer.from(JSON.stringify(value, null, 2));
-    var parseJson = (value, label) => {
-      try {
-        return JSON.parse(Buffer.from(asBytes(value)).toString("utf8"));
-      } catch {
-        throw new Error(`${label}不是有效的 JSON。`);
-      }
-    };
-    var validateVersion = (value) => {
-      if (typeof value !== "string" || !VERSION_RE.test(value)) throw new Error("无效的文库版本号。");
-      return value;
-    };
-    var validateContentPath = (value) => {
-      if (typeof value !== "string" || !value || value.length > 700 || value.includes("\\") || value.normalize("NFC") !== value) throw new Error("无效的文库文件路径。");
-      const parts = value.split("/");
-      for (const part of parts) {
-        if (!part || part.startsWith(".") || /[<>:"|?*\x00-\x1f]/.test(part) || /[ .]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)) {
-          throw new Error(`不安全的文库文件路径：${value}`);
-        }
-      }
-      if (parts.length === 1 && ROOT_FILES.has(value)) return value;
-      if (parts.length < 2 || !CONTENT_ROOTS.has(parts[0]) || !EXTENSIONS.has(value.split(".").pop().toLowerCase())) {
-        throw new Error(`同步清单包含未授权文件：${value}`);
-      }
-      return value;
-    };
-    var validateUrl = (value, endpointUrl) => {
-      if (typeof value !== "string" || !value.trim()) throw new Error("缺少文库下载地址。");
-      let endpoint;
-      let url;
-      try {
-        endpoint = new URL(endpointUrl);
-        url = new URL(value, endpointUrl);
-      } catch {
-        throw new Error("无效的文库下载地址。");
-      }
-      const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-      if (!localHttp && url.protocol !== "https:" || url.origin !== endpoint.origin || url.username || url.password || url.hash) {
-        throw new Error("文库下载地址必须与同步接口同源，并使用 HTTPS。");
-      }
-      return url.href;
-    };
-    var isKnowledgePath = (path) => typeof path === "string" && /^知识库\/.+\.md$/i.test(path) && !/(?:^|\/)README\.md$/i.test(path);
-    var validateKnowledgeEntries = (value, files) => {
-      if (value === void 0) return void 0;
-      if (!Array.isArray(value) || value.length > MAX_FILES) throw new Error("知识库目录格式或数量无效。");
-      const published = new Map(files.map((file) => [file.path, file]));
-      const seen = /* @__PURE__ */ new Set();
-      const field = (text, limit, required = false) => {
-        if (typeof text !== "string" || [...text].length > limit || required && !text.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) {
-          throw new Error("知识库目录字段无效或超出长度限制。");
-        }
-        return text;
-      };
-      const list = (items, count, length) => {
-        if (!Array.isArray(items) || items.length > count) throw new Error("知识库目录列表无效或超出数量限制。");
-        return [...new Set(items.map((item) => field(item, length, true)))];
-      };
-      return value.map((entry) => {
-        const path = validateContentPath(entry?.path);
-        if (!isKnowledgePath(path) || !published.has(path) || published.get(path).size === 0 || seen.has(path)) throw new Error(`知识库目录路径无效或重复：${path}`);
-        seen.add(path);
-        return {
-          path,
-          title: field(entry.title, 300, true),
-          tags: list(entry.tags, 64, 160),
-          excerpt: field(entry.excerpt, 120),
-          ...entry.aliases === void 0 ? {} : { aliases: list(entry.aliases, 32, 300) }
-        };
-      });
-    };
-    var validateLatest = (value, endpointUrl) => {
-      if (value?.schema_version !== 1 || !HASH_RE.test(value.manifest_sha256 || "")) throw new Error("不支持的文库版本清单。");
-      validateVersion(value.version);
-      if (!Number.isSafeInteger(value.file_count) || value.file_count < 1 || value.file_count > MAX_FILES) throw new Error("文库文件数量超出限制。");
-      const latest = { ...value, manifest_url: validateUrl(value.manifest_url, endpointUrl) };
-      if (value.archive_url) {
-        if (!HASH_RE.test(value.archive_sha256 || "") || !Number.isSafeInteger(value.archive_size) || value.archive_size < 1 || value.archive_size > MAX_ARCHIVE_BYTES) {
-          throw new Error("完整文库下载包超出限制或缺少校验值。");
-        }
-        latest.archive_url = validateUrl(value.archive_url, endpointUrl);
-      }
-      return latest;
-    };
-    var validateManifest = (value, latest, endpointUrl) => {
-      if (value?.schema_version !== 1 || value.version !== latest.version || !Array.isArray(value.files) || value.files.length !== latest.file_count) {
-        throw new Error("文库文件清单与发布版本不一致。");
-      }
-      let total = 0;
-      const names = /* @__PURE__ */ new Map();
-      const files = value.files.map((file) => {
-        const path = validateContentPath(file?.path);
-        const key = path.normalize("NFC").toLocaleLowerCase("en-US");
-        if (names.has(key)) throw new Error(`文库路径重复或在 Windows 上冲突：${path}`);
-        names.set(key, path);
-        if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_FILE_BYTES || !HASH_RE.test(file.sha256 || "")) throw new Error(`文件校验信息无效：${path}`);
-        total += file.size;
-        if (total > MAX_TOTAL_BYTES) throw new Error("文库解压大小超出限制。");
-        return { path, size: file.size, sha256: file.sha256, url: validateUrl(file.url, endpointUrl) };
-      });
-      const directorySpellings = /* @__PURE__ */ new Map();
-      for (const [key, path] of names.entries()) {
-        const parts = key.split("/");
-        const originalParts = path.split("/");
-        for (let i = 1; i < parts.length; i += 1) {
-          if (names.has(parts.slice(0, i).join("/"))) throw new Error("文库清单包含文件与目录路径冲突。");
-          const directoryKey = parts.slice(0, i).join("/");
-          const spelling = originalParts.slice(0, i).join("/");
-          if (directorySpellings.has(directoryKey) && directorySpellings.get(directoryKey) !== spelling) throw new Error("文库目录大小写在 Windows 上冲突。");
-          directorySpellings.set(directoryKey, spelling);
-        }
-      }
-      const knowledgeEntries = validateKnowledgeEntries(value.knowledge_entries, files);
-      return { ...value, files, total_size: total, ...knowledgeEntries === void 0 ? {} : { knowledge_entries: knowledgeEntries } };
-    };
-    module2.exports = { DEFAULT_PROJECT_ENDPOINT: DEFAULT_PROJECT_ENDPOINT2, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
-  }
-});
-
 // src/project-sync/catalog.js
 var require_catalog = __commonJS({
   "src/project-sync/catalog.js"(exports2, module2) {
@@ -3687,7 +3700,7 @@ var require_knowledge_library = __commonJS({
     var nodePath = require("path");
     var Obsidian2 = require("obsidian");
     var { isAssetPath } = require_catalog();
-    var isKnowledgePath = (path) => typeof path === "string" && /^知识库\/.+\.md$/i.test(path) && !/(?:^|\/)README\.md$/i.test(path);
+    var { isKnowledgePath } = require_validation();
     var knowledgeLinkParts = (raw) => {
       if (typeof raw !== "string" || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(raw)) return null;
       let target;
@@ -5104,7 +5117,7 @@ var require_cli_discovery = __commonJS({
     };
     var normalizeProvider2 = (provider) => {
       const id = { "claude-code": "claude", "deepseek-harness": "deepseek", dsh: "deepseek" }[provider] || provider;
-      if (!PROVIDERS[id]) throw new CliDiscoveryError("UnknownProvider", `未知 CLI 提供商：${provider}`);
+      if (!Object.hasOwn(PROVIDERS, id)) throw new CliDiscoveryError("UnknownProvider", `未知 CLI 提供商：${provider}`);
       return id;
     };
     var environmentValue = (environment, name) => {
@@ -5336,20 +5349,23 @@ ${stderr}` : ""}`);
       const execFile = options.execFile || defaultExecFile;
       const custom = normalizeConfiguredPath(options.configuredPath, home, platform, environment);
       if (custom && !paths.isAbsolute(custom)) throw new CliDiscoveryError("InvalidCliPath", `${definition.label} 路径必须是绝对路径。`);
-      const inherited = splitPath(environmentValue(environment, "PATH"), platform).filter((entry) => paths.isAbsolute(entry));
-      const common = options.commonDirectories || commonDirectoriesFor(home, environment, platform, fileSystem);
-      const candidatesFor = (directories2, source) => directories2.flatMap((directory) => {
+      const inherited = uniquePaths(splitPath(environmentValue(environment, "PATH"), platform).filter((entry) => paths.isAbsolute(entry)), platform);
+      const common = (options.commonDirectories || commonDirectoriesFor(home, environment, platform, fileSystem)).filter((entry) => paths.isAbsolute(entry));
+      const directories = uniquePaths([...inherited, ...common], platform);
+      const context = { platform, paths, fileSystem, directories, environment };
+      function* candidatesFor(searchPaths, source) {
         const names = platform === "win32" ? [`${definition.binary}.exe`, `${definition.binary}.cmd`] : [definition.binary];
-        const candidates = names.map((name) => ({ path: paths.join(directory, name), source }));
-        const entry = nearbyPackageEntry(directory, definition, fileSystem, paths);
-        if (entry) candidates.push({ path: entry, source });
-        return candidates;
-      });
+        for (const directory of searchPaths) {
+          for (const name of names) yield { path: paths.join(directory, name), source };
+          const entry = nearbyPackageEntry(directory, definition, fileSystem, paths);
+          if (entry) yield { path: entry, source };
+        }
+      }
       let chosen;
       const choose = (candidates) => {
         for (const candidate of candidates) {
           try {
-            const context = { platform, paths, fileSystem, directories: uniquePaths([...inherited, ...common], platform), environment };
+            if (!paths.isAbsolute(candidate.path)) continue;
             const launch = launchFor(candidate.path, definition, context);
             if (launch) return { ...candidate, ...launch };
           } catch (error) {
@@ -5363,11 +5379,10 @@ ${stderr}` : ""}`);
         if (!chosen) throw new CliDiscoveryError("CliNotFound", `设置中的 ${definition.label} 路径无效，请选择可执行文件或 Node.js 入口的绝对路径。`);
       } else {
         chosen = choose(candidatesFor(inherited, "path"));
-        if (!chosen) chosen = choose(candidatesFor(common, "common"));
+        if (!chosen) chosen = choose(candidatesFor(directories.slice(inherited.length), "common"));
         if (!chosen) chosen = choose(desktopInstallations(id, home, environment, platform, options.applicationDirectories).map((candidate) => ({ path: candidate, source: "application" })));
         if (!chosen) throw new CliDiscoveryError("CliNotFound", `未找到本地 ${definition.label}。请安装该 CLI，或在插件设置中填写其绝对路径。`);
       }
-      const directories = uniquePaths([...inherited, ...common], platform);
       chosen.environment = buildEnvironment(chosen.environment, directories, chosen.path, platform);
       chosen.provider = id;
       chosen.version = null;
@@ -5684,6 +5699,7 @@ var require_codex_app_server_runtime = __commonJS({
       "computer_use"
     ]);
     var MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+    var MAX_CATALOG_PAGES = 100;
     var CodexRuntimeError = class extends Error {
       constructor(code, message, details = {}) {
         super(message);
@@ -5903,10 +5919,14 @@ var require_codex_app_server_runtime = __commonJS({
         });
         this.assertExternalCapabilitiesDisabled();
         const activeThreadId = prepared.thread.id;
+        const client = this.client;
+        if (this.closed || !client || client.closed) {
+          throw this.rememberError(new CodexRuntimeError("AppServerExited", "本地 Agent 已关闭。"));
+        }
         this.pendingTurnStarts.set(activeThreadId, (this.pendingTurnStarts.get(activeThreadId) || 0) + 1);
         let response;
         try {
-          response = await this.client.request("turn/start", {
+          response = await client.request("turn/start", {
             threadId: activeThreadId,
             input: [{ type: "text", text: normalizedPrompt }],
             approvalPolicy: "never",
@@ -5917,12 +5937,15 @@ var require_codex_app_server_runtime = __commonJS({
             ...effectiveModel ? { model: effectiveModel } : {},
             ...effectiveReasoningEffort ? { effort: effectiveReasoningEffort } : {}
           });
+          if (this.closed || client.closed || client !== this.client) {
+            throw new CodexRuntimeError("AppServerExited", "本地 Agent 在启动解读时已关闭。");
+          }
         } catch (error) {
           this.releasePendingTurnStart(activeThreadId);
           throw this.rememberError(this.mapProtocolError(error, "TurnFailed"));
         }
         const turnId = response?.turn?.id;
-        if (!turnId) {
+        if (typeof turnId !== "string" || !turnId.trim()) {
           this.releasePendingTurnStart(activeThreadId);
           throw this.rememberError(new CodexRuntimeError(
             "AppServerIncompatible",
@@ -5934,7 +5957,7 @@ var require_codex_app_server_runtime = __commonJS({
           const timeout = setTimeout(() => {
             this.handleTurnTimeout(key);
           }, this.turnTimeoutMs);
-          this.activeTurns.set(key, {
+          const active = {
             key,
             threadId: activeThreadId,
             turnId,
@@ -5944,12 +5967,10 @@ var require_codex_app_server_runtime = __commonJS({
             resolve,
             reject,
             timeout
-          });
-          onEvent({
-            type: "started",
-            threadId: activeThreadId,
-            turnId
-          });
+          };
+          this.activeTurns.set(key, active);
+          if (this.externalCapabilityError) this.stopTurnWithError(key, this.externalCapabilityError);
+          else this.emit(active, { type: "started" });
           this.replayEarlyTurnEvents(activeThreadId, turnId);
         });
         this.releasePendingTurnStart(activeThreadId);
@@ -5997,6 +6018,12 @@ var require_codex_app_server_runtime = __commonJS({
           ));
         }
         validateRestrictedThread(response, this.vaultRoot);
+        if (response.thread.id !== threadId) {
+          throw this.rememberError(new CodexRuntimeError(
+            "ThreadUnavailable",
+            "Codex 恢复了不同的会话，已停止请求，请新建解读。"
+          ));
+        }
         return response;
       }
       async restoreThread({ threadId, baseInstructions, model, researchEnabled = true, allowSkillRead = false } = {}) {
@@ -6027,6 +6054,7 @@ var require_codex_app_server_runtime = __commonJS({
           }) : await this.startThread({ baseInstructions, model, researchEnabled, allowSkillRead });
           this.assertExternalCapabilitiesDisabled();
           await this.assertAppsIsolated(response.thread.id);
+          this.assertExternalCapabilitiesDisabled();
           this.diagnostics.disallowedCapabilitiesIsolated = true;
           return response;
         };
@@ -6052,37 +6080,33 @@ var require_codex_app_server_runtime = __commonJS({
           web_search: researchEnabled ? "live" : "disabled"
         };
       }
+      async *catalogPages(method, params) {
+        const seenCursors = /* @__PURE__ */ new Set();
+        let cursor = null;
+        do {
+          const response = await this.client.request(method, {
+            ...params,
+            ...cursor ? { cursor } : {},
+            limit: 100
+          });
+          if (!Array.isArray(response?.data) || response.nextCursor != null && typeof response.nextCursor !== "string") {
+            throw new CodexRuntimeError("AppServerIncompatible", `Codex App Server 返回了无效的 ${method} 列表。`);
+          }
+          yield response.data;
+          cursor = response.nextCursor?.trim();
+          if (cursor && (seenCursors.has(cursor) || seenCursors.size + 1 >= MAX_CATALOG_PAGES)) {
+            throw new CodexRuntimeError("AppServerIncompatible", `Codex App Server 的 ${method} 分页游标重复或页数超限。`);
+          }
+          if (cursor) seenCursors.add(cursor);
+        } while (cursor);
+      }
       async listModels() {
         await this.ensureServer();
         const rawModels = [];
-        const seenCursors = /* @__PURE__ */ new Set();
-        let cursor = null;
         try {
-          do {
-            const response = await this.client.request("model/list", {
-              ...cursor ? { cursor } : {},
-              includeHidden: false,
-              limit: 100
-            });
-            if (!Array.isArray(response?.data)) {
-              throw new CodexRuntimeError(
-                "AppServerIncompatible",
-                "Codex App Server 没有返回有效的模型列表。"
-              );
-            }
-            rawModels.push(...response.data);
-            const nextCursor = typeof response.nextCursor === "string" && response.nextCursor.trim() ? response.nextCursor.trim() : null;
-            if (nextCursor && seenCursors.has(nextCursor)) {
-              throw new CodexRuntimeError(
-                "AppServerIncompatible",
-                "Codex App Server 返回了重复的模型分页游标。"
-              );
-            }
-            if (nextCursor) {
-              seenCursors.add(nextCursor);
-            }
-            cursor = nextCursor;
-          } while (cursor);
+          for await (const models of this.catalogPages("model/list", { includeHidden: false })) {
+            rawModels.push(...models);
+          }
           return normalizeCodexModelCatalog2(rawModels);
         } catch (error) {
           throw this.rememberError(this.mapProtocolError(error, "ModelDiscoveryFailed"));
@@ -6133,27 +6157,22 @@ var require_codex_app_server_runtime = __commonJS({
         if (this.externalCapabilityError) throw this.externalCapabilityError;
       }
       async assertAppsIsolated(threadId) {
+        let hasPage = false;
         try {
-          const apps = await this.client.request("app/list", {
-            threadId,
-            forceRefetch: false,
-            limit: 100
-          });
-          const exposedApps = (apps?.data || []).filter((app) => app?.isEnabled !== false && app?.isAccessible === true);
-          if (exposedApps.length > 0) {
-            throw new CodexRuntimeError(
-              "ExternalToolsAvailable",
-              "无法确认本次解读已隔离 Apps，因此没有启动 Agent 回合。",
-              { exposedAppIds: exposedApps.map((app) => app.id).filter(Boolean) }
-            );
+          for await (const apps of this.catalogPages("app/list", { threadId, forceRefetch: false })) {
+            hasPage = true;
+            const exposedApps = apps.filter((app) => app?.isEnabled !== false && app?.isAccessible !== false);
+            if (exposedApps.length > 0) {
+              throw new CodexRuntimeError(
+                "ExternalToolsAvailable",
+                "无法确认本次解读已隔离 Apps，因此没有启动 Agent 回合。",
+                { exposedAppIds: exposedApps.map((app) => app?.id).filter(Boolean) }
+              );
+            }
           }
         } catch (error) {
-          if (error instanceof CodexRuntimeError) {
-            throw this.rememberError(error);
-          }
-          if (!(error instanceof AppServerProtocolError && error.rpcCode === -32601)) {
-            throw this.rememberError(this.mapProtocolError(error, "AppServerIncompatible"));
-          }
+          if (!hasPage && error instanceof AppServerProtocolError && error.rpcCode === -32601) return;
+          throw this.rememberError(this.mapProtocolError(error, "AppServerIncompatible"));
         }
       }
       handleNotification(message) {
@@ -6175,14 +6194,10 @@ var require_codex_app_server_runtime = __commonJS({
             "本地 Agent 尝试启动已禁用的外部工具，本次解读已停止。"
           );
           this.externalCapabilityError = this.rememberError(error);
+          this.diagnostics.disallowedCapabilitiesIsolated = false;
           for (const [key2, active2] of this.activeTurns.entries()) {
             if (!threadId2 || active2.threadId === threadId2) {
-              void this.client?.request("turn/interrupt", {
-                threadId: active2.threadId,
-                turnId: active2.turnId
-              }).catch(() => {
-              });
-              this.finishTurnWithError(key2, error);
+              this.stopTurnWithError(key2, error);
             }
           }
           return;
@@ -6251,6 +6266,13 @@ var require_codex_app_server_runtime = __commonJS({
         this.earlyTurnEventCount = 0;
         this.earlyTurnEventBytes = 0;
       }
+      emit(active, event) {
+        try {
+          active.onEvent({ threadId: active.threadId, turnId: active.turnId, ...event });
+        } catch {
+          this.diagnostics.eventCallbackFailed = true;
+        }
+      }
       applyTurnEvent(message, active) {
         if (!active) {
           return;
@@ -6270,12 +6292,10 @@ var require_codex_app_server_runtime = __commonJS({
           }
           active.textBytes += bytes;
           active.text += delta;
-          active.onEvent({
+          this.emit(active, {
             type: "delta",
             delta,
-            text: active.text,
-            threadId: active.threadId,
-            turnId: active.turnId
+            text: active.text
           });
           return;
         }
@@ -6290,12 +6310,10 @@ var require_codex_app_server_runtime = __commonJS({
             const delta = completedText.startsWith(active.text) ? completedText.slice(active.text.length) : completedText;
             active.text = completedText;
             active.textBytes = bytes;
-            active.onEvent({
+            this.emit(active, {
               type: "delta",
               delta,
-              text: active.text,
-              threadId: active.threadId,
-              turnId: active.turnId
+              text: active.text
             });
           }
           return;
@@ -6325,12 +6343,10 @@ var require_codex_app_server_runtime = __commonJS({
           }
           clearTimeout(active.timeout);
           this.activeTurns.delete(active.key);
-          active.onEvent({
+          this.emit(active, {
             type: "completed",
             status,
-            text: active.text,
-            threadId: active.threadId,
-            turnId: active.turnId
+            text: active.text
           });
           active.resolve({
             threadId: active.threadId,
@@ -6416,13 +6432,11 @@ var require_codex_app_server_runtime = __commonJS({
         clearTimeout(active.timeout);
         this.activeTurns.delete(key);
         this.rememberError(error);
-        active.onEvent({
+        this.emit(active, {
           type: "failed",
           code: error.code,
           message: error.message,
-          text: active.text,
-          threadId: active.threadId,
-          turnId: active.turnId
+          text: active.text
         });
         active.reject(error);
       }
@@ -6547,10 +6561,11 @@ var require_codex_app_server_runtime = __commonJS({
     };
     var validateRestrictedThread = (response, vaultRoot) => {
       const sandbox = response?.sandbox;
-      const readOnly = sandbox === "read-only" || sandbox?.type === "readOnly";
-      const roots = Array.isArray(response?.runtimeWorkspaceRoots) ? response.runtimeWorkspaceRoots.map((root) => path.resolve(root)) : [];
-      const rootsAreRestricted = roots.length === 0 || roots.length === 1 && roots[0] === vaultRoot;
-      if (!response?.thread?.id || response.approvalPolicy !== "never" || !readOnly || path.resolve(String(response.cwd || "")) !== vaultRoot || !rootsAreRestricted) {
+      const readOnly = sandbox === "read-only" || sandbox?.type === "readOnly" && (sandbox.networkAccess === void 0 || sandbox.networkAccess === false);
+      const isVault = (directory) => typeof directory === "string" && path.isAbsolute(directory) && path.resolve(directory) === vaultRoot;
+      const roots = response?.runtimeWorkspaceRoots ?? [];
+      const rootsAreRestricted = Array.isArray(roots) && (roots.length === 0 || roots.length === 1 && isVault(roots[0]));
+      if (typeof response?.thread?.id !== "string" || !response.thread.id.trim() || response.approvalPolicy !== "never" || !readOnly || !isVault(response.cwd) || !rootsAreRestricted) {
         throw new CodexRuntimeError(
           "ReadOnlyBoundaryRejected",
           "App Server 未确认只读 Vault 边界，因此没有启动解读。"
@@ -6701,6 +6716,7 @@ var require_cli_agent_runtime = __commonJS({
     var { discoverCli: discoverCli2, buildCliInvocation } = require_cli_discovery();
     var PROVIDER_NAMES = { claude: "Claude Code", deepseek: "DeepSeek Harness" };
     var MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+    var MAX_CACHED_THREADS = 5;
     var CliAgentRuntimeError = class extends Error {
       constructor(code, message, details = {}) {
         super(message);
@@ -6744,7 +6760,7 @@ export function apply(ctx, config) {
         stopTimeoutMs = 1500,
         terminateProcess = terminateProcessTree
       } = {}) {
-        if (!PROVIDER_NAMES[provider] || !path.isAbsolute(String(vaultRoot || ""))) {
+        if (!Object.hasOwn(PROVIDER_NAMES, provider) || !path.isAbsolute(String(vaultRoot || ""))) {
           throw new TypeError("CliAgentRuntime requires a supported provider and absolute vaultRoot.");
         }
         this.provider = provider;
@@ -6803,7 +6819,19 @@ export function apply(ctx, config) {
       async restoreThread({ threadId } = {}) {
         this.nativeSessionId(threadId);
         const cached = this.completedThreads.get(threadId);
-        return cached ? { ...cached } : { threadId, text: "", status: "unknown" };
+        return cached ? { ...cached.result } : { threadId, text: "", status: "unknown" };
+      }
+      cacheResult(result) {
+        if (this.closed || !result.threadId) return;
+        this.completedThreads.delete(result.threadId);
+        this.completedThreads.set(result.threadId, { result, bytes: Buffer.byteLength(result.text) });
+        let bytes = 0;
+        for (const entry of this.completedThreads.values()) bytes += entry.bytes;
+        for (const [id, entry] of this.completedThreads) {
+          if (this.completedThreads.size <= MAX_CACHED_THREADS && bytes <= MAX_OUTPUT_BYTES) break;
+          this.completedThreads.delete(id);
+          bytes -= entry.bytes;
+        }
       }
       nativeSessionId(threadId) {
         const value = String(threadId || "");
@@ -6851,9 +6879,6 @@ export function apply(ctx, config) {
           closed: false,
           settled: false
         };
-        active.exited = new Promise((resolve) => {
-          active.resolveExit = resolve;
-        });
         active.finished = new Promise((resolve) => {
           active.resolveFinished = resolve;
         });
@@ -6885,14 +6910,13 @@ export function apply(ctx, config) {
           const invocation = buildCliInvocation(cli, args);
           active.policyNonce = artifacts.nonce;
           const result = await this.execute(active, invocation, cli.environment || this.environment, task);
-          if (result.threadId) this.completedThreads.set(result.threadId, result);
+          this.cacheResult(result);
           return { ...result, model: selectedModel, effort: selectedEffort };
         } catch (error) {
           this.diagnostics.lastErrorCode = error.code || "CliTurnFailed";
           throw error;
         } finally {
           if (!active.child || active.closed) this.activeTurns.delete(active.turnId);
-          if (!active.child || active.closed) active.resolveExit();
           try {
             if (artifacts && (!active.child || active.closed)) await artifacts.dispose();
             else if (artifacts) active.disposeArtifacts = artifacts.dispose;
@@ -6904,7 +6928,6 @@ export function apply(ctx, config) {
       execute(active, invocation, environment, task) {
         return new Promise((resolve, reject) => {
           let buffer = "";
-          let stderr = "";
           const finish = (error, result) => {
             if (active.settled) return;
             active.settled = true;
@@ -6915,7 +6938,7 @@ export function apply(ctx, config) {
             else resolve(result);
           };
           const consume = (line) => {
-            if (!line.trim() || active.failure) return;
+            if (!line.trim() || active.stopping || active.settled) return;
             let event;
             try {
               event = JSON.parse(line);
@@ -6951,8 +6974,9 @@ export function apply(ctx, config) {
             this.error("TurnTimeout", "本地 Agent 响应超时，已请求停止。")
           ), this.turnTimeoutMs);
           active.child.stdout.setEncoding("utf8");
-          active.child.stderr.setEncoding("utf8");
+          active.child.stderr.resume();
           active.child.stdout.on("data", (chunk) => {
+            if (active.stopping || active.settled) return;
             buffer += chunk;
             if (Buffer.byteLength(buffer, "utf8") > MAX_OUTPUT_BYTES) {
               this.stopWithFailure(active, this.error("CliOutputLimit", "CLI 返回的单个事件过大，已停止本次解读。"));
@@ -6966,9 +6990,6 @@ export function apply(ctx, config) {
               consume(line);
             }
           });
-          active.child.stderr.on("data", (chunk) => {
-            stderr = (stderr + chunk).slice(-4096);
-          });
           active.child.stdin.on("error", (cause) => {
             if (cause.code !== "EPIPE" && !active.interrupted) this.stopWithFailure(
               active,
@@ -6977,12 +6998,10 @@ export function apply(ctx, config) {
           });
           active.child.on("error", (cause) => {
             active.closed = true;
-            active.resolveExit();
             finish(this.error("CliLaunchFailed", `无法启动 ${PROVIDER_NAMES[this.provider]}，请检查路径与本机安装。`, { cause }));
           });
           active.child.on("close", (code, signal) => {
             active.closed = true;
-            active.resolveExit();
             clearTimeout(active.killTimeout);
             clearTimeout(active.stopDeadline);
             if (buffer.trim()) consume(buffer);
@@ -6992,7 +7011,7 @@ export function apply(ctx, config) {
             if (active.interrupted) return finish(null, this.result(active, "interrupted"));
             if (code !== 0) return finish(this.error(
               "CliTurnFailed",
-              `${PROVIDER_NAMES[this.provider]} 执行失败${signal ? `（${signal}）` : `（退出码 ${code}）`}。${cleanDiagnostic(stderr)}`
+              `${PROVIDER_NAMES[this.provider]} 执行失败${signal ? `（${signal}）` : `（退出码 ${code}）`}。请在终端检查 CLI 配置和登录状态。`
             ));
             if (!active.terminal || !active.started) return finish(this.error(
               "CliProtocolError",
@@ -7048,12 +7067,12 @@ export function apply(ctx, config) {
           }
         } else if (event.type === "result") {
           if (event.is_error === true || event.subtype && event.subtype !== "success") {
-            throw this.error("CliTurnFailed", cleanDiagnostic(event.result || event.errors?.join("\n") || "Claude Code 未能完成回答。"));
+            throw this.error("CliTurnFailed", "Claude Code 未能完成回答，请检查模型配置和登录状态。");
           }
           if (typeof event.result === "string") this.updateText(active, event.result);
           active.terminal = true;
         } else if (event.type === "error") {
-          throw this.error("CliTurnFailed", cleanDiagnostic(event.message || event.error?.message || "Claude Code 执行失败。"));
+          throw this.error("CliTurnFailed", "Claude Code 执行失败，请检查模型配置和登录状态。");
         }
       }
       consumeDeepSeekEvent(active, event) {
@@ -7070,25 +7089,27 @@ export function apply(ctx, config) {
         } else if (event.type === "text") {
           this.updateText(active, active.text + String(event.text || ""));
         } else if (event.type === "final") {
-          this.startSession(active, event.sessionId);
           if (!active.policyConfirmed) throw this.error("CliPolicyUnavailable", "DeepSeek Harness 未确认只读工具限制。");
+          this.startSession(active, event.sessionId);
           if (event.reason?.kind !== "completed") {
-            throw this.deepSeekError(event.reason?.error, `DeepSeek Harness 未完成回答（${event.reason?.kind || "无完成原因"}）。`);
+            throw this.deepSeekError(event.reason?.error);
           }
           this.updateText(active, event.text);
           active.terminal = true;
         } else if (event.type === "error") {
-          throw this.deepSeekError(event.error || event, event.message || "DeepSeek Harness 执行失败。");
+          throw this.deepSeekError(event.error || event);
         }
       }
-      deepSeekError(error, fallback) {
+      deepSeekError(error) {
         if (error?.code === "MISSING_CREDENTIAL") {
           return this.error("DeepSeekMissingCredential", "DeepSeek Harness 未找到当前模型的 API Key（MISSING_CREDENTIAL）。请在 Harness 的“模型”页面保存该服务的密钥后重试。");
         }
-        if (Number(error?.status) === 401) {
+        const status = Number(error?.status);
+        if (status === 401) {
           return this.error("DeepSeekUnauthorized", "模型服务拒绝了当前凭据（HTTP 401）。请在 Harness 中核对 API Key 与服务地址是否匹配。");
         }
-        return this.error("CliTurnFailed", cleanDiagnostic(error?.message || fallback));
+        const detail = Number.isInteger(status) && status >= 400 && status < 600 ? `（HTTP ${status}）` : "";
+        return this.error("CliTurnFailed", `DeepSeek Harness 未能完成回答${detail}，请检查模型配置和服务状态。`);
       }
       emit(active, event) {
         try {
@@ -7127,6 +7148,7 @@ export function apply(ctx, config) {
       }
       async shutdown() {
         this.closed = true;
+        this.completedThreads.clear();
         const active = [...this.activeTurns.values()];
         await this.interrupt();
         if (active.length === 0) return;
@@ -7254,9 +7276,6 @@ export function apply(ctx, config) {
     function extractClaudeText(content) {
       if (typeof content === "string") return content;
       return (Array.isArray(content) ? content : []).filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text).join("");
-    }
-    function cleanDiagnostic(value) {
-      return String(value || "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/(Bearer\s+)[^\s]+/gi, "$1[redacted]").replace(/((?:api[_-]?key|auth[_-]?token)\s*[=:]\s*)[^\s,;]+/gi, "$1[redacted]").trim().slice(0, 1800);
     }
     function terminateProcessTree(child, signal, platform) {
       if (platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
@@ -12737,9 +12756,15 @@ var require_transactions = __commonJS({
     });
     var assertUnchanged = async (storage, path, expectedHash) => {
       if (await storage.hasUnsavedChanges?.(path, expectedHash)) throw localChangesError(path, "unsaved_changes");
-      if (await readHash(storage, path) !== expectedHash) throw localChangesError(path);
+      const bytes = await readBytes(storage, path);
+      if (digest(bytes) !== expectedHash) throw localChangesError(path);
+      return bytes;
     };
     var backupPathFor = (stateDir, id, path) => `${stateDir}/transactions/${id}/backup/${sha256(Buffer.from(path))}.bin`;
+    var progressPathFor = (stateDir, id) => `${stateDir}/progress-${id}.json`;
+    var writeProgress = async (storage, stateDir, journal, count) => {
+      if (journal.tracksProgress) await storage.write(progressPathFor(stateDir, journal.id), encodeJson(count));
+    };
     var compareAndWrite = async (storage, path, expectedHash, data) => {
       if (storage.compareAndWrite) return storage.compareAndWrite(path, expectedHash, data);
       if (await readHash(storage, path) !== expectedHash) return false;
@@ -12748,7 +12773,11 @@ var require_transactions = __commonJS({
       return true;
     };
     var removeIfPresent = async (storage, path) => {
-      if (await storage.read(path) != null) await storage.remove(path);
+      try {
+        await storage.remove(path);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
     };
     var emptyState = () => ({ schema_version: 2, version: null, manifest_sha256: null, files: {}, conflicts: [], local_deletions: {} });
     var validateState = (state) => {
@@ -12773,6 +12802,7 @@ var require_transactions = __commonJS({
     var validateJournal = (journal, stateDir) => {
       if (journal?.schema_version !== 1 || !Array.isArray(journal.entries) || !/^[a-zA-Z0-9-]+$/.test(journal.id || "")) throw new Error("同步恢复记录损坏，已停止同步。");
       if (journal.phase !== void 0 && journal.phase !== "cleanup") throw new Error("同步恢复记录阶段无效。");
+      if (journal.tracksProgress !== void 0 && typeof journal.tracksProgress !== "boolean") throw new Error("同步恢复进度标记无效。");
       validateState(journal.previous_state);
       for (const entry of journal.entries) {
         validateContentPath(entry.path);
@@ -12785,8 +12815,9 @@ var require_transactions = __commonJS({
     };
     var cleanupTransaction = async (storage, stateDir, journal) => {
       for (const entry of journal.entries) {
-        await removeIfPresent(storage, entry.backupPath);
+        if (entry.beforeHash !== null) await removeIfPresent(storage, entry.backupPath);
       }
+      if (journal.tracksProgress) await removeIfPresent(storage, progressPathFor(stateDir, journal.id));
       await removeIfPresent(storage, `${stateDir}/journal.json`);
     };
     var restorePreviousState = async (storage, stateDir, state) => {
@@ -12797,10 +12828,10 @@ var require_transactions = __commonJS({
         conflicts: state.conflicts || []
       }));
     };
-    var rollbackTransaction = async (storage, stateDir, journal) => {
+    var rollbackTransaction = async (storage, stateDir, journal, attempted = journal.entries.length) => {
       const preserved = /* @__PURE__ */ new Set();
       const backups = [];
-      for (const entry of [...journal.entries].reverse()) {
+      for (const entry of journal.entries.slice(0, attempted).reverse()) {
         if (entry.skipped) continue;
         const currentHash = await readHash(storage, entry.path);
         if (currentHash === entry.beforeHash) continue;
@@ -12839,879 +12870,46 @@ var require_transactions = __commonJS({
       } catch {
       }
       if (current?.last_transaction !== journal.id) {
-        return rollbackTransaction(storage, stateDir, journal);
+        let attempted = journal.entries.length;
+        if (journal.tracksProgress) {
+          const progress = await readBytes(storage, progressPathFor(stateDir, journal.id));
+          attempted = progress && parseJson(progress, "同步恢复进度");
+          if (!Number.isSafeInteger(attempted) || attempted < 0 || attempted > journal.entries.length) throw new Error("同步恢复进度无效，已停止同步。");
+        }
+        return rollbackTransaction(storage, stateDir, journal, attempted);
       }
       await cleanupTransaction(storage, stateDir, journal);
     };
-    var prepareTransaction = async (storage, stateDir, plans, state, latest, signal, { rejectChanged = false } = {}) => {
+    var prepareTransaction = async (storage, stateDir, plans, state, latest, signal) => {
       const id = `${Date.now()}-${randomBytes(6).toString("hex")}`;
-      const entries = [];
-      for (const plan of plans.filter((entry) => entry.action !== "skip")) {
-        checkCancelled(signal);
-        if (rejectChanged) await assertUnchanged(storage, plan.path, plan.beforeHash);
-      }
-      for (const plan of plans.filter((entry) => ["add", "update", "merge", "resolve", "delete"].includes(entry.action))) {
-        checkCancelled(signal);
-        const before = await readBytes(storage, plan.path);
-        if (digest(before) !== plan.beforeHash) {
-          if (rejectChanged) throw localChangesError(plan.path);
-          plan.action = "conflict";
-          plan.kind = "changed_during_sync";
-          continue;
-        }
-        const backupPath = backupPathFor(stateDir, id, plan.path);
-        if (before !== null) await storage.write(backupPath, before);
-        entries.push({ path: plan.path, beforeHash: plan.beforeHash, afterHash: Object.hasOwn(plan, "afterHash") ? plan.afterHash : plan.file?.sha256 || null, backupPath });
-      }
-      const journal = { schema_version: 1, id, version: latest.version, previous_state: state, entries };
+      const entries = plans.filter((plan) => ["add", "update", "resolve", "delete"].includes(plan.action)).map((plan) => ({
+        path: plan.path,
+        beforeHash: plan.beforeHash,
+        afterHash: Object.hasOwn(plan, "afterHash") ? plan.afterHash : plan.file?.sha256 || null,
+        backupPath: backupPathFor(stateDir, id, plan.path)
+      }));
+      const journal = { schema_version: 1, id, version: latest.version, previous_state: state, entries, tracksProgress: entries.length > 1 };
+      const journalPath = `${stateDir}/journal.json`;
+      const backups = entries.filter((entry) => entry.beforeHash !== null);
       checkCancelled(signal);
-      await storage.write(`${stateDir}/journal.json`, encodeJson(journal));
+      const needsCleanup = backups.length > 0 || journal.tracksProgress;
+      if (needsCleanup) await storage.write(journalPath, encodeJson({ ...journal, phase: "cleanup", entries: backups }));
+      try {
+        for (const entry of entries) {
+          checkCancelled(signal);
+          const before = await assertUnchanged(storage, entry.path, entry.beforeHash);
+          if (before !== null) await storage.write(entry.backupPath, before);
+        }
+        checkCancelled(signal);
+        await writeProgress(storage, stateDir, journal, 0);
+        await storage.write(journalPath, encodeJson(journal));
+      } catch (error) {
+        if (needsCleanup) await cleanupTransaction(storage, stateDir, journal);
+        throw error;
+      }
       return journal;
     };
-    module2.exports = { readBytes, digest, readHash, localChangesError, assertUnchanged, backupPathFor, compareAndWrite, removeIfPresent, emptyState, validateState, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction };
-  }
-});
-
-// node_modules/node-diff3/dist/diff3.cjs
-var require_diff3 = __commonJS({
-  "node_modules/node-diff3/dist/diff3.cjs"(exports2, module2) {
-    var __defProp = Object.defineProperty;
-    var __getOwnPropNames2 = Object.getOwnPropertyNames;
-    var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-    var __hasOwnProp = Object.prototype.hasOwnProperty;
-    function __accessProp(key) {
-      return this[key];
-    }
-    var __toCommonJS = (from) => {
-      var entry = (__moduleCache ??= /* @__PURE__ */ new WeakMap()).get(from), desc;
-      if (entry)
-        return entry;
-      entry = __defProp({}, "__esModule", { value: true });
-      if (from && typeof from === "object" || typeof from === "function") {
-        for (var key of __getOwnPropNames2(from))
-          if (!__hasOwnProp.call(entry, key))
-            __defProp(entry, key, {
-              get: __accessProp.bind(from, key),
-              enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
-            });
-      }
-      __moduleCache.set(from, entry);
-      return entry;
-    };
-    var __moduleCache;
-    var __returnValue = (v) => v;
-    function __exportSetter(name, newValue) {
-      this[name] = __returnValue.bind(null, newValue);
-    }
-    var __export = (target, all) => {
-      for (var name in all)
-        __defProp(target, name, {
-          get: all[name],
-          enumerable: true,
-          configurable: true,
-          set: __exportSetter.bind(all, name)
-        });
-    };
-    var exports_diff3 = {};
-    __export(exports_diff3, {
-      stripPatch: () => stripPatch,
-      patch: () => patch,
-      mergeDigIn: () => mergeDigIn,
-      mergeDiff3: () => mergeDiff3,
-      merge: () => merge,
-      invertPatch: () => invertPatch,
-      diffPatch: () => diffPatch,
-      diffIndices: () => diffIndices,
-      diffComm: () => diffComm,
-      diff3MergeRegions: () => diff3MergeRegions,
-      diff3Merge: () => diff3Merge,
-      LCS: () => LCS
-    });
-    module2.exports = __toCommonJS(exports_diff3);
-    function LCS(buffer1, buffer2) {
-      let equivalenceClasses = /* @__PURE__ */ Object.create(null);
-      for (let j = 0; j < buffer2.length; j++) {
-        const item = buffer2[j];
-        if (equivalenceClasses[item]) {
-          equivalenceClasses[item].push(j);
-        } else {
-          equivalenceClasses[item] = [j];
-        }
-      }
-      const NULLRESULT = { buffer1index: -1, buffer2index: -1, chain: null };
-      let candidates = [NULLRESULT];
-      for (let i = 0; i < buffer1.length; i++) {
-        const item = buffer1[i];
-        const buffer2indices = equivalenceClasses[item] || [];
-        let r = 0;
-        let c = candidates[0];
-        for (const j of buffer2indices) {
-          let s;
-          for (s = r; s < candidates.length; s++) {
-            if (candidates[s].buffer2index < j && (s === candidates.length - 1 || candidates[s + 1].buffer2index > j)) {
-              break;
-            }
-          }
-          if (s < candidates.length) {
-            const newCandidate = { buffer1index: i, buffer2index: j, chain: candidates[s] };
-            if (r === candidates.length) {
-              candidates.push(c);
-            } else {
-              candidates[r] = c;
-            }
-            r = s + 1;
-            c = newCandidate;
-            if (r === candidates.length) {
-              break;
-            }
-          }
-        }
-        candidates[r] = c;
-      }
-      return candidates[candidates.length - 1];
-    }
-    function diffComm(buffer1, buffer2) {
-      const lcs = LCS(buffer1, buffer2);
-      let result = [];
-      let tail1 = buffer1.length;
-      let tail2 = buffer2.length;
-      let common = { common: [] };
-      function processCommon() {
-        if (common.common.length) {
-          common.common.reverse();
-          result.push(common);
-          common = { common: [] };
-        }
-      }
-      for (let candidate = lcs; candidate !== null; candidate = candidate.chain) {
-        let different = { buffer1: [], buffer2: [] };
-        while (--tail1 > candidate.buffer1index) {
-          different.buffer1.push(buffer1[tail1]);
-        }
-        while (--tail2 > candidate.buffer2index) {
-          different.buffer2.push(buffer2[tail2]);
-        }
-        if (different.buffer1.length || different.buffer2.length) {
-          processCommon();
-          different.buffer1.reverse();
-          different.buffer2.reverse();
-          result.push(different);
-        }
-        if (tail1 >= 0) {
-          common.common.push(buffer1[tail1]);
-        }
-      }
-      processCommon();
-      result.reverse();
-      return result;
-    }
-    function diffIndices(buffer1, buffer2) {
-      const lcs = LCS(buffer1, buffer2);
-      let result = [];
-      let tail1 = buffer1.length;
-      let tail2 = buffer2.length;
-      for (let candidate = lcs; candidate !== null; candidate = candidate.chain) {
-        const mismatchLength1 = tail1 - candidate.buffer1index - 1;
-        const mismatchLength2 = tail2 - candidate.buffer2index - 1;
-        tail1 = candidate.buffer1index;
-        tail2 = candidate.buffer2index;
-        if (mismatchLength1 || mismatchLength2) {
-          result.push({
-            buffer1: [tail1 + 1, mismatchLength1],
-            buffer1Content: buffer1.slice(tail1 + 1, tail1 + 1 + mismatchLength1),
-            buffer2: [tail2 + 1, mismatchLength2],
-            buffer2Content: buffer2.slice(tail2 + 1, tail2 + 1 + mismatchLength2)
-          });
-        }
-      }
-      result.reverse();
-      return result;
-    }
-    function diffPatch(buffer1, buffer2) {
-      const lcs = LCS(buffer1, buffer2);
-      let result = [];
-      let tail1 = buffer1.length;
-      let tail2 = buffer2.length;
-      function chunkDescription(buffer, offset, length) {
-        let chunk = [];
-        for (let i = 0; i < length; i++) {
-          chunk.push(buffer[offset + i]);
-        }
-        return {
-          offset,
-          length,
-          chunk
-        };
-      }
-      for (let candidate = lcs; candidate !== null; candidate = candidate.chain) {
-        const mismatchLength1 = tail1 - candidate.buffer1index - 1;
-        const mismatchLength2 = tail2 - candidate.buffer2index - 1;
-        tail1 = candidate.buffer1index;
-        tail2 = candidate.buffer2index;
-        if (mismatchLength1 || mismatchLength2) {
-          result.push({
-            buffer1: chunkDescription(buffer1, candidate.buffer1index + 1, mismatchLength1),
-            buffer2: chunkDescription(buffer2, candidate.buffer2index + 1, mismatchLength2)
-          });
-        }
-      }
-      result.reverse();
-      return result;
-    }
-    function diff3MergeRegions(a, o, b) {
-      let hunks = [];
-      function addHunk(h, ab) {
-        hunks.push({
-          ab,
-          oStart: h.buffer1[0],
-          oLength: h.buffer1[1],
-          abStart: h.buffer2[0],
-          abLength: h.buffer2[1]
-        });
-      }
-      diffIndices(o, a).forEach((item) => addHunk(item, "a"));
-      diffIndices(o, b).forEach((item) => addHunk(item, "b"));
-      hunks.sort((x, y) => x.oStart - y.oStart);
-      let results = [];
-      let currOffset = 0;
-      function advanceTo(endOffset) {
-        if (endOffset > currOffset) {
-          results.push({
-            stable: true,
-            buffer: "o",
-            bufferStart: currOffset,
-            bufferLength: endOffset - currOffset,
-            bufferContent: o.slice(currOffset, endOffset)
-          });
-          currOffset = endOffset;
-        }
-      }
-      while (hunks.length) {
-        let hunk = hunks.shift();
-        let regionStart = hunk.oStart;
-        let regionEnd = hunk.oStart + hunk.oLength;
-        let regionHunks = [hunk];
-        advanceTo(regionStart);
-        while (hunks.length) {
-          const nextHunk = hunks[0];
-          const nextHunkStart = nextHunk.oStart;
-          if (nextHunkStart > regionEnd)
-            break;
-          regionEnd = Math.max(regionEnd, nextHunkStart + nextHunk.oLength);
-          regionHunks.push(hunks.shift());
-        }
-        if (regionHunks.length === 1) {
-          if (hunk.abLength > 0) {
-            const buffer = hunk.ab === "a" ? a : b;
-            results.push({
-              stable: true,
-              buffer: hunk.ab,
-              bufferStart: hunk.abStart,
-              bufferLength: hunk.abLength,
-              bufferContent: buffer.slice(hunk.abStart, hunk.abStart + hunk.abLength)
-            });
-          }
-        } else {
-          let bounds = {
-            a: [a.length, -1, o.length, -1],
-            b: [b.length, -1, o.length, -1]
-          };
-          while (regionHunks.length) {
-            hunk = regionHunks.shift();
-            const oStart = hunk.oStart;
-            const oEnd = oStart + hunk.oLength;
-            const abStart = hunk.abStart;
-            const abEnd = abStart + hunk.abLength;
-            let b2 = bounds[hunk.ab];
-            b2[0] = Math.min(abStart, b2[0]);
-            b2[1] = Math.max(abEnd, b2[1]);
-            b2[2] = Math.min(oStart, b2[2]);
-            b2[3] = Math.max(oEnd, b2[3]);
-          }
-          const aStart = bounds.a[0] + (regionStart - bounds.a[2]);
-          const aEnd = bounds.a[1] + (regionEnd - bounds.a[3]);
-          const bStart = bounds.b[0] + (regionStart - bounds.b[2]);
-          const bEnd = bounds.b[1] + (regionEnd - bounds.b[3]);
-          let result = {
-            stable: false,
-            aStart,
-            aLength: aEnd - aStart,
-            aContent: a.slice(aStart, aEnd),
-            oStart: regionStart,
-            oLength: regionEnd - regionStart,
-            oContent: o.slice(regionStart, regionEnd),
-            bStart,
-            bLength: bEnd - bStart,
-            bContent: b.slice(bStart, bEnd)
-          };
-          results.push(result);
-        }
-        currOffset = regionEnd;
-      }
-      advanceTo(o.length);
-      return results;
-    }
-    function diff3Merge(a, o, b, options) {
-      let defaults = {
-        excludeFalseConflicts: true,
-        stringSeparator: /\s+/
-      };
-      options = Object.assign(defaults, options);
-      if (typeof a === "string")
-        a = a.split(options.stringSeparator);
-      if (typeof o === "string")
-        o = o.split(options.stringSeparator);
-      if (typeof b === "string")
-        b = b.split(options.stringSeparator);
-      let results = [];
-      const regions = diff3MergeRegions(a, o, b);
-      let okBuffer = [];
-      function flushOk() {
-        if (okBuffer.length) {
-          results.push({ ok: okBuffer });
-        }
-        okBuffer = [];
-      }
-      function isFalseConflict(a2, b2) {
-        if (a2.length !== b2.length)
-          return false;
-        for (let i = 0; i < a2.length; i++) {
-          if (a2[i] !== b2[i])
-            return false;
-        }
-        return true;
-      }
-      regions.forEach((region) => {
-        if (region.stable) {
-          okBuffer.push(...region.bufferContent);
-        } else {
-          if (options.excludeFalseConflicts && isFalseConflict(region.aContent, region.bContent)) {
-            okBuffer.push(...region.aContent);
-          } else {
-            flushOk();
-            results.push({
-              conflict: {
-                a: region.aContent,
-                aIndex: region.aStart,
-                o: region.oContent,
-                oIndex: region.oStart,
-                b: region.bContent,
-                bIndex: region.bStart
-              }
-            });
-          }
-        }
-      });
-      flushOk();
-      return results;
-    }
-    function mergeDiff3(a, o, b, options) {
-      const defaults = {
-        excludeFalseConflicts: true,
-        stringSeparator: /\s+/,
-        label: {}
-      };
-      options = Object.assign(defaults, options);
-      const aSection = "<<<<<<<" + (options.label.a ? ` ${options.label.a}` : "");
-      const oSection = "|||||||" + (options.label.o ? ` ${options.label.o}` : "");
-      const xSection = "=======";
-      const bSection = ">>>>>>>" + (options.label.b ? ` ${options.label.b}` : "");
-      const regions = diff3Merge(a, o, b, options);
-      let conflict = false;
-      let result = [];
-      regions.forEach((region) => {
-        if (region.ok) {
-          result = result.concat(region.ok);
-        } else if (region.conflict) {
-          conflict = true;
-          result = result.concat([aSection], region.conflict.a, [oSection], region.conflict.o, [xSection], region.conflict.b, [bSection]);
-        }
-      });
-      return {
-        conflict,
-        result
-      };
-    }
-    function merge(a, o, b, options) {
-      const defaults = {
-        excludeFalseConflicts: true,
-        stringSeparator: /\s+/,
-        label: {}
-      };
-      options = Object.assign(defaults, options);
-      const aSection = "<<<<<<<" + (options.label.a ? ` ${options.label.a}` : "");
-      const xSection = "=======";
-      const bSection = ">>>>>>>" + (options.label.b ? ` ${options.label.b}` : "");
-      const regions = diff3Merge(a, o, b, options);
-      let conflict = false;
-      let result = [];
-      regions.forEach((region) => {
-        if (region.ok) {
-          result = result.concat(region.ok);
-        } else if (region.conflict) {
-          conflict = true;
-          result = result.concat([aSection], region.conflict.a, [xSection], region.conflict.b, [bSection]);
-        }
-      });
-      return {
-        conflict,
-        result
-      };
-    }
-    function mergeDigIn(a, o, b, options) {
-      const defaults = {
-        excludeFalseConflicts: true,
-        stringSeparator: /\s+/,
-        label: {}
-      };
-      options = Object.assign(defaults, options);
-      const aSection = "<<<<<<<" + (options.label.a ? ` ${options.label.a}` : "");
-      const xSection = "=======";
-      const bSection = ">>>>>>>" + (options.label.b ? ` ${options.label.b}` : "");
-      const regions = diff3Merge(a, o, b, options);
-      let conflict = false;
-      let result = [];
-      regions.forEach((region) => {
-        if (region.ok) {
-          result = result.concat(region.ok);
-        } else {
-          const c = diffComm(region.conflict.a, region.conflict.b);
-          for (const inner of c) {
-            if (inner.common) {
-              result = result.concat(inner.common);
-            } else {
-              conflict = true;
-              result = result.concat([aSection], inner.buffer1, [xSection], inner.buffer2, [bSection]);
-            }
-          }
-        }
-      });
-      return {
-        conflict,
-        result
-      };
-    }
-    function patch(buffer, patch2) {
-      let result = [];
-      let currOffset = 0;
-      function advanceTo(targetOffset) {
-        while (currOffset < targetOffset) {
-          result.push(buffer[currOffset]);
-          currOffset++;
-        }
-      }
-      for (const chunk of patch2) {
-        advanceTo(chunk.buffer1.offset);
-        for (const item of chunk.buffer2.chunk) {
-          result.push(item);
-        }
-        currOffset += chunk.buffer1.length;
-      }
-      advanceTo(buffer.length);
-      return result;
-    }
-    function stripPatch(patch2) {
-      return patch2.map((chunk) => ({
-        buffer1: { offset: chunk.buffer1.offset, length: chunk.buffer1.length },
-        buffer2: { chunk: chunk.buffer2.chunk }
-      }));
-    }
-    function invertPatch(patch2) {
-      return patch2.map((chunk) => ({
-        buffer1: chunk.buffer2,
-        buffer2: chunk.buffer1
-      }));
-    }
-  }
-});
-
-// src/project-sync/semantic-merge.js
-var require_semantic_merge = __commonJS({
-  "src/project-sync/semantic-merge.js"(exports2, module2) {
-    var { diffComm } = require_diff3();
-    var { SegmentParser: SegmentParser2 } = require_segment_parser();
-    var parser = new SegmentParser2();
-    var lines = (text) => {
-      if (text.length > 2 * 1024 * 1024) return [text];
-      let count = 0;
-      for (let index = 0; index < text.length; index += 1) if (text[index] === "\n" && ++count > 15e3) return [text];
-      return text.match(/[^\n]*\n|[^\n]+$/g) || [];
-    };
-    var markerText = (text) => (text.match(/<!--\s*ids?\b[\s\S]*?-->/gi) || []).join("\0");
-    var paragraphs = (text) => text.match(/[\s\S]+?(?:\n[ \t]*\n+|$)/g) || [];
-    function splitSegments(text) {
-      const comments = parser.parseComments(text);
-      const markers = [];
-      for (let index = 0; index < comments.length; index += 1) {
-        const current = comments[index];
-        const next = comments[index + 1];
-        const attached = current.label === "id" && next && /^\s*$/.test(text.slice(current.end, next.start)) && (next.label === "ids" || next.label === "id" && next.ids.length > 1 && next.ids[0] === current.ids[0]);
-        markers.push({ ids: parser.mergeIds(current.ids, attached ? next.ids : []), start: current.start });
-        if (attached) index += 1;
-      }
-      let line = 0;
-      let cursor = 0;
-      const units = markers.map((marker, index) => {
-        for (; cursor < marker.start; cursor += 1) if (text[cursor] === "\n") line += 1;
-        return { ids: marker.ids, line, text: text.slice(marker.start, markers[index + 1]?.start ?? text.length) };
-      });
-      return { header: text.slice(0, markers[0]?.start ?? text.length), units };
-    }
-    function conflict(base, local, upstream, metadata = {}) {
-      return { conflict: { a: lines(local), o: lines(base), b: lines(upstream), aIndex: 0, oIndex: 0, bIndex: 0, ...metadata } };
-    }
-    function twoWayParagraphs(local, upstream, label = "段落", limited = false) {
-      const result = [];
-      let number = 0;
-      const left = paragraphs(local);
-      const right = paragraphs(upstream);
-      const counts = /* @__PURE__ */ new Map();
-      for (const value of left) counts.set(value, (counts.get(value) || 0) + 1);
-      let pairs = 0;
-      for (const value of right) pairs += counts.get(value) || 0;
-      const parts = limited || pairs > 2e6 ? [{ buffer1: left, buffer2: right }] : diffComm(left, right);
-      for (const part of parts) {
-        if (part.common) {
-          result.push({ ok: lines(part.common.join("")) });
-          continue;
-        }
-        const a = part.buffer1 || [];
-        const b = part.buffer2 || [];
-        for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-          number += 1;
-          result.push(conflict("", a[index] || "", b[index] || "", { label: `${label} ${number}` }));
-        }
-      }
-      return result;
-    }
-    function boundedParagraphs(base, local, upstream, label = "段落") {
-      const versions = [base, local, upstream].map((text) => paragraphs(text || ""));
-      return Array.from({ length: Math.max(1, ...versions.map((version) => version.length)) }, (_, index) => conflict(versions[0][index] || "", versions[1][index] || "", versions[2][index] || "", { label: `${label} ${index + 1}` }));
-    }
-    function insertMissing(primary, secondary) {
-      const seen = new Set(primary);
-      const buckets = /* @__PURE__ */ new Map();
-      let anchor = null;
-      for (let index = secondary.length - 1; index >= 0; index -= 1) {
-        const key = secondary[index];
-        if (seen.has(key)) {
-          anchor = key;
-          continue;
-        }
-        const values = buckets.get(anchor) || [];
-        values.push(key);
-        buckets.set(anchor, values);
-      }
-      const result = [];
-      for (const key of primary) result.push(...(buckets.get(key) || []).reverse(), key);
-      result.push(...(buckets.get(null) || []).reverse());
-      return result;
-    }
-    function semanticBlocks(baseText, localText, upstreamText, mergeLines, { limited = false } = {}) {
-      const hasBase = baseText !== null;
-      const parsed = [baseText, localText, upstreamText].map((text) => splitSegments(text || ""));
-      if (!parsed.some((document2) => document2.units.length)) {
-        if (hasBase && localText !== null && upstreamText !== null && !limited) return null;
-        if (limited) return boundedParagraphs(baseText, localText, upstreamText);
-        const blocks2 = twoWayParagraphs(localText || "", upstreamText || "");
-        return blocks2.length ? blocks2 : [conflict(baseText || "", localText || "", upstreamText || "", { label: "文件状态" })];
-      }
-      const parents = /* @__PURE__ */ new Map();
-      const find = (id) => {
-        if (!parents.has(id)) parents.set(id, id);
-        let root = id;
-        while (parents.get(root) !== root) root = parents.get(root);
-        while (parents.get(id) !== id) {
-          const next = parents.get(id);
-          parents.set(id, root);
-          id = next;
-        }
-        return root;
-      };
-      for (const document2 of parsed) for (const unit of document2.units) {
-        for (const id of unit.ids) parents.set(find(id), find(unit.ids[0]));
-      }
-      const ids = /* @__PURE__ */ new Map();
-      for (const id of parents.keys()) {
-        const key = find(id);
-        const group = ids.get(key) || [];
-        group.push(id);
-        ids.set(key, group);
-      }
-      const documents = parsed.map((document2) => {
-        const groups = /* @__PURE__ */ new Map();
-        const order2 = [];
-        const seenIds = /* @__PURE__ */ new Set();
-        let previousKey = null;
-        for (const unit of document2.units) {
-          for (const id of unit.ids) {
-            if (seenIds.has(id)) throw new Error(`分段 ID ${id} 重复，无法安全比较。请先检查分段标记。`);
-            seenIds.add(id);
-          }
-          const key = find(unit.ids[0]);
-          if (groups.has(key) && previousKey !== key) throw new Error(`ids 对齐组 ${ids.get(key).join(" ")} 在文件中不连续，无法安全比较。请先检查 ids 和分段顺序。`);
-          if (!groups.has(key)) {
-            groups.set(key, { text: "", line: unit.line });
-            order2.push(key);
-          }
-          groups.get(key).text += unit.text;
-          previousKey = key;
-        }
-        return { groups, order: order2 };
-      });
-      const [base, local, upstream] = documents;
-      const preferred = hasBase && local.order.join("\0") === base.order.join("\0") ? upstream.order : local.order;
-      const order = insertMissing(insertMissing(preferred, preferred === local.order ? upstream.order : local.order), base.order);
-      const blocks = [];
-      const headerBase = parsed[0].header;
-      const headerLocal = parsed[1].header;
-      const headerUpstream = parsed[2].header;
-      if (limited && (headerBase || headerLocal || headerUpstream)) blocks.push(...boundedParagraphs(headerBase, headerLocal, headerUpstream, "文件头部"));
-      else if (limited) {
-      } else if (!hasBase || localText === null || upstreamText === null) blocks.push(...twoWayParagraphs(headerLocal, headerUpstream, "文件头部"));
-      else blocks.push(...mergeLines(headerBase, headerLocal, headerUpstream).map((block) => block.conflict ? { conflict: { ...block.conflict, label: "文件头部" } } : block));
-      for (const key of order) {
-        const o = base.groups.get(key);
-        const a = local.groups.get(key);
-        const b = upstream.groups.get(key);
-        const original = o?.text || "";
-        const left = a?.text || "";
-        const right = b?.text || "";
-        if (left === right) {
-          if (left) blocks.push({ ok: lines(left) });
-          continue;
-        }
-        if (hasBase && localText !== null && upstreamText !== null) {
-          if (right === original) {
-            if (left) blocks.push({ ok: lines(left) });
-            continue;
-          }
-          if (left === original) {
-            if (right) blocks.push({ ok: lines(right) });
-            continue;
-          }
-          if (!limited && markerText(left) === markerText(original) && markerText(right) === markerText(original)) {
-            const merged = mergeLines(original, left, right);
-            if (merged.every((block) => block.ok)) {
-              blocks.push({ ok: merged.flatMap((block) => block.ok) });
-              continue;
-            }
-          }
-        }
-        blocks.push(conflict(original, left, right, {
-          segmentIds: ids.get(key),
-          aIndex: a?.line ?? 0,
-          oIndex: o?.line ?? 0,
-          bIndex: b?.line ?? 0
-        }));
-      }
-      return blocks.length ? blocks : [conflict(baseText || "", localText || "", upstreamText || "", { label: "文件状态" })];
-    }
-    module2.exports = { semanticBlocks };
-  }
-});
-
-// src/project-sync/text-merge.js
-var require_text_merge = __commonJS({
-  "src/project-sync/text-merge.js"(exports2, module2) {
-    var { diff3Merge } = require_diff3();
-    var { asBytes } = require_validation();
-    var { semanticBlocks } = require_semantic_merge();
-    var MAX_MERGE_BYTES = 2 * 1024 * 1024;
-    var MAX_MERGE_LINES = 15e3;
-    var MAX_MATCH_PAIRS = 2e6;
-    var decodeText = (bytes) => {
-      if (bytes === null || bytes === void 0) return null;
-      try {
-        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(asBytes(bytes));
-        return text.includes("\0") ? null : text;
-      } catch {
-        return null;
-      }
-    };
-    var normalizeLines = (text) => text.replace(/\r\n/g, "\n");
-    var splitLines = (text) => normalizeLines(text).match(/[^\n]*\n|[^\n]+$/g) || [];
-    var tooManyLines = (text) => {
-      let lines = text && !text.endsWith("\n") ? 1 : 0;
-      for (let i = 0; i < text.length; i += 1) {
-        if (text[i] === "\n") lines += 1;
-        if (lines > MAX_MERGE_LINES) return true;
-      }
-      return false;
-    };
-    var conflictLines = (text) => text.length > MAX_MERGE_BYTES || tooManyLines(text) ? [normalizeLines(text)] : splitLines(text);
-    var detectEol = (text) => /\r\n/.test(text || "") ? "\r\n" : "\n";
-    var preserveEol = (text, eol) => eol === "\r\n" ? normalizeLines(text).replace(/\n/g, "\r\n") : normalizeLines(text);
-    var fileConflict = (baseText, localText, upstreamText) => [{ conflict: {
-      a: conflictLines(localText || ""),
-      o: conflictLines(baseText || ""),
-      b: conflictLines(upstreamText || ""),
-      aIndex: 0,
-      oIndex: 0,
-      bIndex: 0
-    } }];
-    var excessiveMatches = (base, local, upstream) => {
-      const counts = /* @__PURE__ */ new Map();
-      for (const line of base) counts.set(line, (counts.get(line) || 0) + 1);
-      let pairs = 0;
-      for (const line of [...local, ...upstream]) {
-        pairs += counts.get(line) || 0;
-        if (pairs > MAX_MATCH_PAIRS) return true;
-      }
-      return false;
-    };
-    var segmentMarkers = (text) => (text.match(/<!--\s*ids?\b[\s\S]*?-->/gi) || []).join("\0");
-    var refineAlignedBlock = (block) => {
-      const conflict = block.conflict;
-      if (!conflict || conflict.a.length !== conflict.o.length || conflict.b.length !== conflict.o.length) return block;
-      const lines = [];
-      for (let i = 0; i < conflict.o.length; i += 1) {
-        const a = conflict.a[i];
-        const o = conflict.o[i];
-        const b = conflict.b[i];
-        if (a === b || b === o) lines.push(a);
-        else if (a === o) lines.push(b);
-        else return block;
-      }
-      return { ok: lines };
-    };
-    var mergeLines = (baseText, localText, upstreamText) => {
-      const arrays = [localText, baseText, upstreamText].map(splitLines);
-      if (excessiveMatches(arrays[1], arrays[0], arrays[2])) return fileConflict(baseText, localText, upstreamText);
-      return diff3Merge(arrays[0], arrays[1], arrays[2], { excludeFalseConflicts: true }).map(refineAlignedBlock);
-    };
-    var comparisonBlocks = (baseText, localText, upstreamText, { limited = false } = {}) => {
-      const [base, local, upstream] = [baseText, localText, upstreamText].map((text) => text === null ? null : normalizeLines(text));
-      limited ||= [base, local, upstream].some((text) => text !== null && (text.length > MAX_MERGE_BYTES || tooManyLines(text)));
-      return semanticBlocks(base, local, upstream, mergeLines, { limited }) || mergeLines(base || "", local || "", upstream || "");
-    };
-    var mergeText = (baseBytes, localBytes, upstreamBytes) => {
-      const baseText = decodeText(baseBytes);
-      const localText = decodeText(localBytes);
-      const upstreamText = decodeText(upstreamBytes);
-      const eol = detectEol(localText ?? upstreamText);
-      const result = { mergeable: false, clean: false, content: null, baseText, localText, upstreamText, blocks: [], eol };
-      if ([baseText, localText, upstreamText].some((text) => text === null)) return { ...result, reason: "non_text_or_missing" };
-      if ([baseBytes, localBytes, upstreamBytes].some((bytes) => asBytes(bytes).byteLength > MAX_MERGE_BYTES) || [baseText, localText, upstreamText].some(tooManyLines)) {
-        return { ...result, blocks: comparisonBlocks(baseText, localText, upstreamText, { limited: true }), reason: "text_too_complex" };
-      }
-      const blocks = comparisonBlocks(baseText, localText, upstreamText);
-      const clean = blocks.every((block) => Array.isArray(block.ok));
-      const structureChanged = segmentMarkers(localText) !== segmentMarkers(baseText) || segmentMarkers(upstreamText) !== segmentMarkers(baseText);
-      return {
-        ...result,
-        mergeable: true,
-        clean,
-        blocks,
-        ...structureChanged ? { reason: "segment_structure_changed" } : {},
-        content: clean ? Buffer.from(preserveEol(blocks.flatMap((block) => block.ok).join(""), eol), "utf8") : null
-      };
-    };
-    module2.exports = { decodeText, mergeText, splitLines, detectEol, preserveEol, fileConflict, comparisonBlocks };
-  }
-});
-
-// src/project-sync/conflict-comparison.js
-var require_conflict_comparison = __commonJS({
-  "src/project-sync/conflict-comparison.js"(exports2, module2) {
-    var { digest, readBytes } = require_transactions();
-    var { isTextPath } = require_base_cache();
-    var { decodeText, mergeText, detectEol, comparisonBlocks } = require_text_merge();
-    var { validateContentPath, HASH_RE } = require_validation();
-    var buildComparison = ({ path, kind, baseHash, baseBytes, localBytes, upstreamBytes }) => {
-      const baseText = decodeText(baseBytes);
-      const localText = decodeText(localBytes);
-      const upstreamText = decodeText(upstreamBytes);
-      const canResolveText = isTextPath(path) && (localBytes === null || localText !== null) && (upstreamBytes === null || upstreamText !== null);
-      const missingBase = baseBytes === null;
-      const merge = canResolveText && !missingBase && localBytes !== null && upstreamBytes !== null ? mergeText(baseBytes, localBytes, upstreamBytes) : null;
-      const eol = detectEol(localText ?? upstreamText ?? baseText);
-      return {
-        path,
-        kind,
-        baseHash: baseHash || null,
-        localHash: digest(localBytes),
-        upstreamHash: digest(upstreamBytes),
-        baseText,
-        localText,
-        upstreamText,
-        canResolveText,
-        missingBase,
-        eol,
-        mergeable: Boolean(merge?.mergeable),
-        clean: Boolean(merge?.clean),
-        mergedText: merge?.clean ? decodeText(merge.content) : null,
-        reason: merge?.reason || (missingBase ? "missing_base" : !canResolveText ? "non_text" : "file_deleted"),
-        blocks: canResolveText ? merge?.blocks || comparisonBlocks(baseText, localText, upstreamText) : []
-      };
-    };
-    var readComparison = async (engine, state, path) => {
-      validateContentPath(path);
-      const conflict = state.conflicts?.find((entry) => entry.path === path);
-      if (!conflict) throw new Error("这个文件已没有待处理冲突，请刷新同步报告。");
-      const baseHash = conflict.baseHash || state.files[path] || null;
-      const baseBytes = null;
-      const localBytes = await readBytes(engine.storage, path);
-      let upstreamBytes = null;
-      if (conflict.upstreamHash !== null) {
-        if (!HASH_RE.test(conflict.upstreamHash || "")) throw new Error("冲突的上游校验记录无效，请重新同步。");
-        const expectedPath = engine.incomingPath(conflict.upstreamVersion || state.version, { path, sha256: conflict.upstreamHash });
-        if (conflict.incomingPath !== expectedPath) throw new Error("冲突的上游副本路径无效，请重新同步。");
-        upstreamBytes = await readBytes(engine.storage, expectedPath);
-        if (digest(upstreamBytes) !== conflict.upstreamHash) throw new Error("上游冲突副本缺失或已修改，请重新同步。");
-      }
-      return {
-        comparison: buildComparison({ path, kind: conflict.kind, baseHash, baseBytes, localBytes, upstreamBytes }),
-        conflict,
-        localBytes,
-        upstreamBytes,
-        baseBytes
-      };
-    };
-    module2.exports = { buildComparison, readComparison };
-  }
-});
-
-// src/project-sync/resolve-conflict.js
-var require_resolve_conflict = __commonJS({
-  "src/project-sync/resolve-conflict.js"(exports2, module2) {
-    var { HASH_RE, validateContentPath } = require_validation();
-    var { readState, recoverTransaction, digest } = require_transactions();
-    var { readComparison } = require_conflict_comparison();
-    var { decodeText, preserveEol } = require_text_merge();
-    var resolveConflict = async (engine, path, { expectedLocalHash, expectedUpstreamHash, content } = {}) => {
-      validateContentPath(path);
-      if (![expectedLocalHash, expectedUpstreamHash].every((value) => value === null || HASH_RE.test(value || ""))) throw new Error("保存冲突结果必须提供当前比较的校验值。");
-      if (content !== null && typeof content !== "string") throw new Error("合并结果必须是完整文本或删除选择。");
-      await recoverTransaction(engine.storage, engine.stateDir, (event) => engine.onProgress?.(event));
-      const state = await readState(engine.storage, `${engine.stateDir}/state.json`);
-      const { comparison, conflict, upstreamBytes } = await readComparison(engine, state, path);
-      if (comparison.localHash !== expectedLocalHash || comparison.upstreamHash !== expectedUpstreamHash) throw new Error("文件或上游版本已变化，请重新打开比较后再保存。");
-      if (!comparison.canResolveText) throw new Error("二进制附件不能作为文本保存，请保留本地文件并手动处理附件。");
-      const afterBytes = content === null ? null : Buffer.from(preserveEol(content, comparison.eol), "utf8");
-      if (afterBytes !== null && (afterBytes.length > 64 * 1024 * 1024 || decodeText(afterBytes) !== preserveEol(content, comparison.eol))) throw new Error("合并结果不是有效 UTF-8 文本或超出大小限制。");
-      const plan = {
-        path,
-        action: "resolve",
-        kind: conflict.kind,
-        beforeHash: expectedLocalHash,
-        afterHash: digest(afterBytes),
-        afterBytes,
-        baseline: comparison.baseHash,
-        incomingPath: conflict.incomingPath,
-        upstreamVersion: conflict.upstreamVersion || state.version,
-        file: upstreamBytes === null ? null : { path, sha256: comparison.upstreamHash, size: upstreamBytes.length }
-      };
-      const result = await engine.applyPlans(
-        [plan],
-        state,
-        { version: state.version, source_revision: state.source_revision, manifest_sha256: state.manifest_sha256 },
-        void 0,
-        { preservedConflicts: (state.conflicts || []).filter((entry) => entry.path !== path), strict: true }
-      );
-      return { ...result, downloadedFiles: 0, usedArchive: false, resolvedPath: path };
-    };
-    module2.exports = { resolveConflict };
+    module2.exports = { readBytes, digest, readHash, localChangesError, assertUnchanged, backupPathFor, compareAndWrite, removeIfPresent, emptyState, validateState, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction, writeProgress };
   }
 });
 
@@ -13719,10 +12917,9 @@ var require_resolve_conflict = __commonJS({
 var require_knowledge_status = __commonJS({
   "src/project-sync/knowledge-status.js"(exports2, module2) {
     var { readBytes, digest, readState } = require_transactions();
-    var { decodeText } = require_text_merge();
     var { referencedAssets, createAssetIndex } = require_catalog();
     var { checkCancelled } = require_downloads();
-    var { isKnowledgePath } = require_validation();
+    var { isKnowledgePath, decodeText } = require_validation();
     var labels = { not_synced: "未同步", synced: "已同步", update: "有更新", missing_assets: "附件待补齐", modified: "本地已修改" };
     var getKnowledgeEntryStatuses = async (engine, catalog, { signal } = {}) => {
       checkCancelled(signal);
@@ -13785,17 +12982,17 @@ var require_knowledge_status = __commonJS({
   }
 });
 
-// src/project-sync/index.js
-var require_project_sync = __commonJS({
-  "src/project-sync/index.js"(exports2, module2) {
-    var { DEFAULT_PROJECT_ENDPOINT: DEFAULT_PROJECT_ENDPOINT2, sha256, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require_validation();
+// src/project-sync/engine.js
+var require_engine = __commonJS({
+  "src/project-sync/engine.js"(exports2, module2) {
+    var { DEFAULT_PROJECT_ENDPOINT: DEFAULT_PROJECT_ENDPOINT2, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require_validation();
     var { checkCancelled, fetchBytes, verifyFile, downloadArchive } = require_downloads();
-    var { readBytes, digest, readHash, localChangesError, assertUnchanged, compareAndWrite, removeIfPresent, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction } = require_transactions();
-    var { decodeText } = require_text_merge();
-    var { readComparison } = require_conflict_comparison();
-    var { resolveConflict } = require_resolve_conflict();
-    var { buildCatalog, catalogCache, readCatalogCache, lessonFromCatalog, referencedAssets } = require_catalog();
+    var { readBytes, digest, readHash, localChangesError, assertUnchanged, compareAndWrite, removeIfPresent, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction, writeProgress } = require_transactions();
+    var { buildCatalog, catalogCache, readCatalogCache, lessonFromCatalog, createAssetIndex, referencedAssets } = require_catalog();
     var { getKnowledgeEntryStatuses } = require_knowledge_status();
+    var indexRelease = (manifest) => ({
+      positions: new Map(manifest.files.map((file, index) => [file.path, index]))
+    });
     var ProjectSyncEngine = class {
       constructor({ storage, transport, endpointUrl = DEFAULT_PROJECT_ENDPOINT2, stateDir = ".obsidian/plugins/lacan-translation-helper/project-sync", onProgress } = {}) {
         if (!storage?.read || !storage?.write || !storage?.remove || typeof transport !== "function") throw new Error("文库同步缺少存储或网络适配器。");
@@ -13894,22 +13091,26 @@ var require_project_sync = __commonJS({
             skippedFiles: [],
             scopePaths: []
           };
+          const releaseIndex = indexRelease(release.manifest);
           const skipped = /* @__PURE__ */ new Map();
           const scope = /* @__PURE__ */ new Set();
           for (const [index, entry] of entries.entries()) {
             checkCancelled(signal);
             await onEntry?.({ entry, index, total: entries.length, catalog });
             checkCancelled(signal);
-            const result = await this.runScopedSync([entry.path], signal, { release, assetSources: [entry.path], strict: true });
+            const result = await this.runScopedSync([entry.path], signal, { release, releaseIndex, assetSources: [entry.path], strict: true });
             summary.completedEntries += 1;
             if (result.skippedFiles.length) summary.skippedEntries += 1;
             for (const key of ["added", "updated", "deleted", "merged", "unchanged", "downloadedFiles"]) summary[key] += result[key] || 0;
             for (const file of result.skippedFiles) skipped.set(file.path, file);
-            for (const path of result.scopePaths) scope.add(path);
+            if (result.skippedFiles.length) summary.skippedFiles = [...skipped.values()];
+            for (const path of result.scopePaths) {
+              if (scope.has(path)) continue;
+              scope.add(path);
+              summary.scopePaths.push(path);
+            }
             Object.assign(summary, {
               conflicts: result.conflicts,
-              skippedFiles: [...skipped.values()],
-              scopePaths: [...scope],
               statePath: result.statePath,
               conflictReportPath: result.conflictReportPath
             });
@@ -13953,16 +13154,6 @@ var require_project_sync = __commonJS({
         } finally {
           this.running = false;
         }
-      }
-      async getConflictComparison(path) {
-        return this.withSyncLock(async () => {
-          await recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event));
-          const state = await readState(this.storage, `${this.stateDir}/state.json`);
-          return (await readComparison(this, state, path)).comparison;
-        });
-      }
-      async resolveConflict(path, options) {
-        return this.withSyncLock(() => resolveConflict(this, path, options));
       }
       progress(phase, completed = 0, total = 0, path) {
         this.onProgress?.({ phase, completed, total, ...path ? { path } : {} });
@@ -14054,20 +13245,6 @@ var require_project_sync = __commonJS({
         }
         return { downloadedFiles: archiveEligible ? manifest.files.length : missing.length, usedArchive: Boolean(archiveEligible) };
       }
-      conflict(plan) {
-        return {
-          path: plan.path,
-          kind: plan.kind,
-          incomingPath: plan.incomingPath || null,
-          localHash: plan.beforeHash,
-          upstreamHash: plan.file?.sha256 || null,
-          baseHash: plan.baseline || null,
-          upstreamVersion: plan.upstreamVersion,
-          blocks: plan.comparison?.blocks || [],
-          mergeable: Boolean(plan.comparison?.mergeable),
-          missingBase: Boolean(plan.comparison?.missingBase)
-        };
-      }
       skippedFiles(plans, triggers = plans.filter((plan) => plan.action === "skip")) {
         const reasons = new Map(triggers.map((plan) => [plan.path, plan.kind || plan.reason || "changed_during_sync"]));
         const triggerPath = triggers[0]?.path;
@@ -14113,7 +13290,7 @@ var require_project_sync = __commonJS({
         const changedPaths = new Set(plans.filter((plan) => plan.action !== "skip").map((plan) => plan.path));
         const preservedConflicts = (state.conflicts || []).filter((entry) => !changedPaths.has(entry.path));
         try {
-          const result = await this.applyPlans(plans, state, latest, signal, { preservedConflicts, strict: true });
+          const result = await this.applyPlans(plans, state, latest, signal, { preservedConflicts });
           this.progress("complete", plans.length, plans.length);
           return { ...result, ...downloads, scopePaths: plans.map((plan) => plan.path) };
         } catch (error) {
@@ -14124,10 +13301,10 @@ var require_project_sync = __commonJS({
       }
       async removeAppliedDownloads(plans, version) {
         for (const plan of plans) {
-          if (plan.file && !["conflict", "skip"].includes(plan.action)) await removeIfPresent(this.storage, this.incomingPath(version, plan.file));
+          if (plan.file && plan.action !== "skip") await removeIfPresent(this.storage, this.incomingPath(version, plan.file));
         }
       }
-      async applyPlans(plans, state, latest, signal, { preservedConflicts = [], strict = false } = {}) {
+      async applyPlans(plans, state, latest, signal, { preservedConflicts = [] } = {}) {
         const result = {
           version: latest.version,
           added: 0,
@@ -14151,7 +13328,7 @@ var require_project_sync = __commonJS({
           }
           return result;
         }
-        const journal = await prepareTransaction(this.storage, this.stateDir, plans, state, latest, signal, { rejectChanged: strict });
+        const journal = await prepareTransaction(this.storage, this.stateDir, plans, state, latest, signal);
         const nextState = {
           schema_version: 2,
           version: latest.version,
@@ -14164,6 +13341,7 @@ var require_project_sync = __commonJS({
           synced_at: (/* @__PURE__ */ new Date()).toISOString()
         };
         const entries = new Map(journal.entries.map((entry) => [entry.path, entry]));
+        let attempted = 0;
         try {
           let completed = 0;
           for (const plan of plans) {
@@ -14173,12 +13351,12 @@ var require_project_sync = __commonJS({
               const data = Object.hasOwn(plan, "afterBytes") ? plan.afterBytes : plan.file ? await readBytes(this.storage, plan.incomingPath) : null;
               if (digest(data) !== entry.afterHash) throw new Error(`暂存文件校验失败：${plan.path}`);
               checkCancelled(signal);
+              await writeProgress(this.storage, this.stateDir, journal, attempted + 1);
+              checkCancelled(signal);
+              attempted += 1;
               if (!await compareAndWrite(this.storage, plan.path, entry.beforeHash, data)) {
-                entry.skipped = true;
-                plan.action = "skip";
-                plan.kind = "changed_during_sync";
-                await this.storage.write(`${this.stateDir}/journal.json`, encodeJson(journal));
-                if (strict) throw localChangesError(
+                attempted -= 1;
+                throw localChangesError(
                   plan.path,
                   await this.storage.hasUnsavedChanges?.(plan.path, entry.beforeHash) ? "unsaved_changes" : "changed_during_sync"
                 );
@@ -14191,42 +13369,31 @@ var require_project_sync = __commonJS({
               this.progress("applying", completed, plans.length, plan.path);
               continue;
             }
-            if (plan.action !== "keep_deleted") delete nextState.local_deletions[plan.path];
-            if (plan.action === "conflict") result.conflicts.push(this.conflict(plan));
-            else if (plan.action === "resolve") {
+            delete nextState.local_deletions[plan.path];
+            if (plan.action === "resolve") {
               if (plan.file) {
                 nextState.files[plan.path] = plan.file.sha256;
                 if (plan.afterBytes === null) nextState.local_deletions[plan.path] = plan.file.sha256;
-              } else {
-                delete nextState.files[plan.path];
-                delete nextState.local_deletions[plan.path];
-              }
+              } else delete nextState.files[plan.path];
               if (plan.afterBytes === null) result.deleted += 1;
               else result.updated += 1;
             } else if (plan.action === "delete" || plan.action === "forget") {
               delete nextState.files[plan.path];
-              delete nextState.local_deletions[plan.path];
               if (plan.action === "delete") result.deleted += 1;
-            } else if (plan.action === "keep" || plan.action === "keep_deleted") {
-              result.unchanged += 1;
-              result.localModified += 1;
             } else {
               nextState.files[plan.path] = plan.file.sha256;
               if (plan.action === "add") result.added += 1;
               else if (plan.action === "update") result.updated += 1;
-              else if (plan.action === "merge") {
-                result.merged += 1;
-                result.updated += 1;
-              } else result.unchanged += 1;
+              else result.unchanged += 1;
             }
             completed += 1;
             this.progress("applying", completed, plans.length, plan.path);
           }
-          if (strict) {
-            for (const plan of plans.filter((entry) => entry.action !== "skip")) {
-              const entry = entries.get(plan.path);
-              await assertUnchanged(this.storage, plan.path, entry ? entry.afterHash : plan.beforeHash);
-            }
+          for (const plan of plans) {
+            if (plan.action === "skip") continue;
+            checkCancelled(signal);
+            const entry = entries.get(plan.path);
+            await assertUnchanged(this.storage, plan.path, entry ? entry.afterHash : plan.beforeHash);
           }
           nextState.conflicts = result.conflicts;
           checkCancelled(signal);
@@ -14234,7 +13401,17 @@ var require_project_sync = __commonJS({
           checkCancelled(signal);
           await this.storage.write(result.statePath, encodeJson(nextState));
         } catch (error) {
-          await rollbackTransaction(this.storage, this.stateDir, journal);
+          try {
+            if (attempted < journal.entries.length) {
+              if (journal.tracksProgress) await writeProgress(this.storage, this.stateDir, journal, attempted);
+              else {
+                journal.entries[0].skipped = true;
+                await this.storage.write(`${this.stateDir}/journal.json`, encodeJson(journal));
+              }
+            }
+          } finally {
+            await rollbackTransaction(this.storage, this.stateDir, journal, attempted);
+          }
           throw error;
         }
         try {
@@ -14243,7 +13420,7 @@ var require_project_sync = __commonJS({
           if (state.version && state.version !== latest.version) {
             for (const conflict of state.conflicts || []) {
               const plan = plans.find((entry) => entry.path === conflict.path);
-              if (plan?.file && !["skip", "conflict"].includes(plan.action) && conflict.upstreamHash === plan.file.sha256) {
+              if (plan?.file && plan.action !== "skip" && conflict.upstreamHash === plan.file.sha256) {
                 const oldPath = this.incomingPath(state.version, plan.file);
                 if (await readHash(this.storage, oldPath) === conflict.upstreamHash) await removeIfPresent(this.storage, oldPath);
               }
@@ -14266,7 +13443,7 @@ var require_project_sync = __commonJS({
         const downloads = await this.downloadFiles(plans, latest, manifest, state, signal);
         return this.applySyncPlans(plans, state, latest, signal, downloads);
       }
-      async runScopedSync(paths, signal, { release, assetSources = [], strict = false } = {}) {
+      async runScopedSync(paths, signal, { release, releaseIndex, assetSources = [], strict = false } = {}) {
         checkCancelled(signal);
         await recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event));
         await this.storage.removeLegacyBaseCache?.();
@@ -14275,13 +13452,20 @@ var require_project_sync = __commonJS({
         const { latest, manifest } = release || await this.loadRelease(signal);
         if (state.version === latest.version && state.manifest_sha256 && state.manifest_sha256 !== latest.manifest_sha256) throw new Error("同一文库版本的内容发生变化，已停止同步。");
         const selected = new Set(this.validateScope(paths));
-        const remote = new Map(manifest.files.map((file) => [file.path, file]));
-        for (const path of selected) {
-          if (!remote.has(path) && !state.files[path]) throw new Error(`这个文件不在已发布的文库中：${path}`);
-        }
-        const scopeState = () => ({ ...state, files: Object.fromEntries(Object.entries(state.files).filter(([path]) => selected.has(path))) });
-        const scopeManifest = () => ({ ...manifest, files: manifest.files.filter((file) => selected.has(file.path)) });
-        const plans = await this.planFiles(scopeManifest(), scopeState(), signal);
+        releaseIndex ||= indexRelease(manifest);
+        const planScope = (paths2) => {
+          const positions = [];
+          const baselines = {};
+          for (const path of paths2) {
+            const position = releaseIndex.positions.get(path);
+            if (position !== void 0) positions.push(position);
+            else if (!state.files[path]) throw new Error(`这个文件不在已发布的文库中：${path}`);
+            if (state.files[path]) baselines[path] = state.files[path];
+          }
+          const files = positions.sort((a, b) => a - b).map((position) => manifest.files[position]);
+          return this.planFiles({ files }, { files: baselines }, signal);
+        };
+        const plans = await planScope(selected);
         if (strict && plans.some((plan) => plan.action === "skip")) return this.skippedResult(plans, state, latest);
         const downloads = await this.downloadFiles(plans, latest, manifest, state, signal, { allowArchive: false });
         const assets = /* @__PURE__ */ new Set();
@@ -14302,14 +13486,12 @@ var require_project_sync = __commonJS({
             }
           }
           const text = decodeText(upstream);
-          for (const asset of referencedAssets(text, path, manifest.files)) if (!selected.has(asset)) assets.add(asset);
+          releaseIndex.assets ||= createAssetIndex(manifest.files);
+          for (const asset of referencedAssets(text, path, manifest.files, releaseIndex.assets)) if (!selected.has(asset)) assets.add(asset);
         }
         if (strict && plans.some((plan) => plan.action === "skip")) return this.skippedResult(plans, state, latest, downloads);
         if (assets.size) {
-          for (const asset of assets) selected.add(asset);
-          const assetState = { ...state, files: Object.fromEntries(Object.entries(state.files).filter(([path]) => assets.has(path))) };
-          const assetManifest = { ...manifest, files: manifest.files.filter((file) => assets.has(file.path)) };
-          const assetPlans = await this.planFiles(assetManifest, assetState, signal);
+          const assetPlans = await planScope(assets);
           if (strict && assetPlans.some((plan) => plan.action === "skip")) return this.skippedResult([...plans, ...assetPlans], state, latest, downloads);
           const assetDownloads = await this.downloadFiles(assetPlans, latest, manifest, state, signal, { allowArchive: false });
           downloads.downloadedFiles += assetDownloads.downloadedFiles;
@@ -14427,10 +13609,11 @@ var SEGMENT_ID_RE = /\bs\d+b?-\d+-(\d+)\b/gi;
 var SEMINAR_RE = /<!--\s*seminar:\s*([^>\s]+)\s*-->/i;
 var LESSON_RE = /<!--\s*lesson:\s*([^>\s]+)\s*-->/i;
 var UNTRANSLATED_RE = /<!--\s*untranslated\s*-->/gi;
+var MAX_SEGMENT_PREVIEWS = 128;
 var MARKDOWN_RENDER_COMPONENT_KEY = "__lacanMarkdownRenderComponent";
 var LACAN_LESSON_LIST_VIEW_TYPE = "lacan-lesson-list";
 var LACAN_KNOWLEDGE_LIST_VIEW_TYPE = "lacan-knowledge-list";
-var DEFAULT_PROJECT_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/project";
+var { DEFAULT_PROJECT_ENDPOINT } = require_validation();
 var PROJECT_GRAPH_CARD_QUERY = String.raw`path:/^知识库\/[^\/]+\.md$/`;
 var PROJECT_GRAPH_TRANSLATION_QUERY = String.raw`path:/^texts\/[^\/]+\/translation\/[^\/]+\.md$/`;
 var PROJECT_GRAPH_QUERY = `(${PROJECT_GRAPH_CARD_QUERY} OR ${PROJECT_GRAPH_TRANSLATION_QUERY}) -file:/^(README|index|SUMMARY)(\\.md)?$/`;
@@ -14594,7 +13777,6 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.readingToolbarRenderTimer = null;
     this.syncInProgress = false;
     this.projectSyncController = null;
-    this.startupSyncTimer = null;
     this.createdFileTimers = /* @__PURE__ */ new Set();
     this.progressWritePaths = /* @__PURE__ */ new Set();
     this.progressDirtyPaths = /* @__PURE__ */ new Set();
@@ -14709,7 +13891,10 @@ module.exports = class LacanTranslationHelper extends Plugin {
       })
     );
     for (const eventName of ["create", "modify", "delete", "rename"]) {
-      this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath)));
+      this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => {
+        if (eventName === "delete" || eventName === "rename") this.segmentPreviewCache.clear();
+        this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath);
+      }));
     }
     this.registerEvent(this.app.workspace.on("editor-change", (_editor, info) => this.getKnowledgeLibrary().scheduleRefreshForChange(info?.file || this.app.workspace.getActiveFile?.())));
     if (this.app.metadataCache?.on) this.registerEvent(this.app.metadataCache.on("changed", (file) => this.getKnowledgeLibrary().scheduleRefreshForChange(file)));
@@ -14718,21 +13903,9 @@ module.exports = class LacanTranslationHelper extends Plugin {
         this.addFileMenuItems(menu, file);
       })
     );
-    this.registerEvent(
-      this.app.workspace.on("active-leaf-change", () => {
-        this.scheduleReadingToolbarRender();
-      })
-    );
-    this.registerEvent(
-      this.app.workspace.on("layout-change", () => {
-        this.scheduleReadingToolbarRender();
-      })
-    );
-    this.registerEvent(
-      this.app.workspace.on("file-open", () => {
-        this.scheduleReadingToolbarRender();
-      })
-    );
+    for (const event of ["active-leaf-change", "layout-change", "file-open"]) {
+      this.registerEvent(this.app.workspace.on(event, () => this.scheduleReadingToolbarRender()));
+    }
     this.registerProjectBasesView();
     this.addCommand({
       id: "open-project-graph",
@@ -14804,10 +13977,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.translationPreviewCleanups?.clear();
     this.frenchLookupPopup?.destroy();
     this.frenchLookupTranslator?.destroy();
-    if (this.startupSyncTimer) {
-      window.clearTimeout(this.startupSyncTimer);
-      this.startupSyncTimer = null;
-    }
+    this.eudicSessionToken = "";
     for (const timer of this.createdFileTimers) {
       window.clearTimeout(timer);
     }
@@ -14914,6 +14084,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       });
       this.segmentAiRuntime = this.createSegmentAiRuntime();
       const provider = normalizeProvider(this.settings.segmentAiProvider);
+      this.segmentAiWorkspaceProvider = provider;
       const runtime = this.segmentAiRuntime;
       this.segmentAiSkillCatalog = new CodexSkillCatalog({
         vaultRoot: this.getVaultBasePath(),
@@ -15015,8 +14186,11 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
   }
   setSegmentAiProvider(value) {
+    return this.queueSegmentAiChange(() => this.performSegmentAiProviderSwitch(value));
+  }
+  queueSegmentAiChange(change) {
     const task = (this.segmentAiProviderSwitchPromise || Promise.resolve()).catch(() => {
-    }).then(() => this.performSegmentAiProviderSwitch(value));
+    }).then(change);
     this.segmentAiProviderSwitchPromise = task;
     const clear = () => {
       if (this.segmentAiProviderSwitchPromise === task) this.segmentAiProviderSwitchPromise = null;
@@ -15054,40 +14228,42 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.frenchLookupPopup?.invalidateTranslation();
   }
   setSegmentAiCliPath(provider, value) {
-    const task = (this.segmentAiProviderSwitchPromise || Promise.resolve()).catch(() => {
-    }).then(() => this.performSetSegmentAiCliPath(provider, value));
-    this.segmentAiProviderSwitchPromise = task;
-    const clear = () => {
-      if (this.segmentAiProviderSwitchPromise === task) this.segmentAiProviderSwitchPromise = null;
-    };
-    task.then(clear, clear);
-    return task;
+    return this.queueSegmentAiChange(() => this.performSetSegmentAiCliPath(provider, value));
   }
   async performSetSegmentAiCliPath(provider, value) {
     provider = normalizeProvider(provider);
     const cliPath = String(value || "").trim();
-    if (cliPath === this.getSegmentAiCliPath(provider)) return;
+    const previousPath = this.getSegmentAiCliPath(provider);
+    if (cliPath === previousPath) return;
+    const active = provider === normalizeProvider(this.settings.segmentAiProvider);
+    const profile = active ? this.settings : this.settings.segmentAiProviderProfiles?.[provider];
+    const emptyCatalogs = {
+      segmentAiModelCatalog: [],
+      segmentAiModelCatalogUpdatedAt: 0,
+      segmentAiSkillCatalog: [],
+      segmentAiSkillCatalogUpdatedAt: 0
+    };
+    const previousCatalogs = profile && Object.fromEntries(
+      Object.keys(emptyCatalogs).map((key) => [key, profile[key]])
+    );
     setMachineCliPath(this.settings, provider, cliPath);
-    if (this.segmentAiCliDetections) delete this.segmentAiCliDetections[provider];
-    if (provider !== normalizeProvider(this.settings.segmentAiProvider)) {
-      const profile = this.settings.segmentAiProviderProfiles?.[provider];
-      if (profile) {
-        profile.segmentAiModelCatalog = [];
-        profile.segmentAiModelCatalogUpdatedAt = 0;
-        profile.segmentAiSkillCatalog = [];
-        profile.segmentAiSkillCatalogUpdatedAt = 0;
-      }
-      await this.saveSettings();
-      return;
+    if (profile) Object.assign(profile, emptyCatalogs);
+    if (active) {
+      this.segmentAiModelDiscoveryPromise = null;
+      this.segmentAiSkillDiscoveryPromise = null;
     }
-    this.segmentAiModelDiscoveryPromise = null;
-    this.settings.segmentAiModelCatalog = [];
-    this.settings.segmentAiModelCatalogUpdatedAt = 0;
-    this.settings.segmentAiSkillCatalog = [];
-    this.settings.segmentAiSkillCatalogUpdatedAt = 0;
-    this.invalidateFrenchLookupTranslation();
-    await this.saveSettings();
-    await this.resetSegmentAiRuntime();
+    try {
+      await this.saveSettings();
+    } catch (error) {
+      setMachineCliPath(this.settings, provider, previousPath);
+      if (profile) Object.assign(profile, previousCatalogs);
+      throw error;
+    }
+    if (this.segmentAiCliDetections) delete this.segmentAiCliDetections[provider];
+    if (active) {
+      this.invalidateFrenchLookupTranslation();
+      await this.resetSegmentAiRuntime();
+    }
   }
   async discoverSegmentAiCli(provider) {
     provider = normalizeProvider(provider);
@@ -15103,10 +14279,19 @@ module.exports = class LacanTranslationHelper extends Plugin {
     }
     return state;
   }
+  queueSegmentAiReset() {
+    return this.queueSegmentAiChange(() => this.resetSegmentAiRuntime());
+  }
   async resetSegmentAiRuntime() {
     this.segmentAiModelDiscoveryPromise = null;
+    this.segmentAiSkillDiscoveryPromise = null;
     if (this.segmentAiRuntime) {
       await this.segmentAiRuntime.shutdown();
+    }
+    if (this.segmentAiEphemeralPersistTimer) {
+      clearTimeout(this.segmentAiEphemeralPersistTimer);
+      this.segmentAiEphemeralPersistTimer = null;
+      await this.persistSegmentAiWorkspaceSnapshot();
     }
     this.segmentAiSkillChangeUnsubscribe?.();
     this.segmentAiSkillChangeUnsubscribe = null;
@@ -15114,7 +14299,6 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.segmentAiController = null;
     this.segmentAiWorkspaceStore = null;
     this.segmentAiSkillCatalog = null;
-    this.segmentAiSkillDiscoveryPromise = null;
     this.initializeSegmentAi();
     this.refreshSegmentAiEntrances();
   }
@@ -15170,7 +14354,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         throw new Error("本地 Agent 的 Skill 清单尚未初始化。");
       }
       const skills = await catalog.refresh({ forceReload });
-      if (this.segmentAiSkillCatalog !== catalog) {
+      if (this.segmentAiSkillCatalog !== catalog || this.segmentAiSkillDiscoveryPromise !== discovery) {
         throw new Error("Agent 配置已变化，请刷新当前 Agent 的 Skills。");
       }
       this.settings.segmentAiSkillCatalog = skills;
@@ -15357,10 +14541,13 @@ module.exports = class LacanTranslationHelper extends Plugin {
     if (!this.segmentAiWorkspaceStore) {
       return;
     }
+    const provider = this.segmentAiWorkspaceProvider;
+    const profile = !provider || provider === normalizeProvider(this.settings.segmentAiProvider) ? this.settings : this.settings.segmentAiProviderProfiles?.[provider];
+    if (!profile) return;
     const { conversations, workspace } = this.segmentAiWorkspaceStore.serialize();
-    this.settings.segmentAiConversations = conversations;
-    this.settings.segmentAiWorkspace = workspace;
-    this.settings.segmentAiSchemaVersion = 2;
+    profile.segmentAiConversations = conversations;
+    profile.segmentAiWorkspace = workspace;
+    profile.segmentAiSchemaVersion = 2;
     await this.saveSettings();
   }
   getSegmentAiDiagnostics() {
@@ -16153,8 +15340,11 @@ ${section}`
   escapeRegExp(value) {
     return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
-  async saveSettings() {
-    await this.saveData(this.settings);
+  saveSettings() {
+    const write = (this.settingsSavePromise || Promise.resolve()).then(() => this.saveData(this.settings));
+    this.settingsSavePromise = write.catch(() => {
+    });
+    return write;
   }
   getPluginRequest() {
     if (!this.pluginRequest) {
@@ -16354,7 +15544,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
     }
   }
   createProjectSyncEngine(onProgress) {
-    const { ProjectSyncEngine } = require_project_sync();
+    const { ProjectSyncEngine } = require_engine();
     const endpointUrl = this.settings.projectEndpointUrl || DEFAULT_PROJECT_ENDPOINT;
     const stateDir = `${this.app.vault.configDir || ".obsidian"}/plugins/lacan-translation-helper/project-sync`;
     const key = JSON.stringify([endpointUrl, stateDir]);
@@ -17136,7 +16326,15 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
       content: this.segmentPreviewContent(text, normalizedSegmentId)
     }));
     this.segmentPreviewCache.set(cacheKey, promise);
-    return promise;
+    if (this.segmentPreviewCache.size > MAX_SEGMENT_PREVIEWS) {
+      this.segmentPreviewCache.delete(this.segmentPreviewCache.keys().next().value);
+    }
+    try {
+      return await promise;
+    } catch (error) {
+      if (this.segmentPreviewCache.get(cacheKey) === promise) this.segmentPreviewCache.delete(cacheKey);
+      throw error;
+    }
   }
   segmentPreviewContent(text, segmentId) {
     const normalizedSegmentId = String(segmentId || "").trim().toLowerCase();
@@ -17977,7 +17175,7 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
       toggle.setValue(Boolean(this.plugin.settings.segmentAiEnabled)).onChange(async (value) => {
         this.plugin.settings.segmentAiEnabled = value;
         await this.plugin.saveSettings();
-        await this.plugin.resetSegmentAiRuntime();
+        await this.plugin.queueSegmentAiReset();
         this.display();
       });
     });
@@ -18022,13 +17220,14 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
         }
         dropdown.setValue(selectedModel).onChange(async (value) => {
           this.plugin.settings.segmentAiModel = String(value || "").trim();
+          this.plugin.invalidateFrenchLookupTranslation();
           this.plugin.settings.segmentAiReasoningEffort = coerceCodexReasoningEffort(
             modelCatalog,
             this.plugin.settings.segmentAiModel,
             this.plugin.settings.segmentAiReasoningEffort
           );
           await this.plugin.saveSettings();
-          await this.plugin.resetSegmentAiRuntime();
+          await this.plugin.queueSegmentAiReset();
           this.display();
         });
       }).addButton((button) => {
@@ -18036,7 +17235,7 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
           button.setDisabled(true);
           button.setButtonText("获取中...");
           try {
-            await this.plugin.resetSegmentAiRuntime();
+            await this.plugin.queueSegmentAiReset();
             const models = await this.plugin.discoverSegmentAiModels();
             new Notice(`已从 Codex 获取 ${models.length} 个可用模型及其推理强度。`);
           } catch (error) {
@@ -18085,15 +17284,16 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
             value || ""
           ).trim();
           await this.plugin.saveSettings();
-          await this.plugin.resetSegmentAiRuntime();
+          await this.plugin.queueSegmentAiReset();
           this.display();
         });
       });
     } else if (provider === "claude") {
       new Setting(containerEl).setClass("lacan-ai-setting-wide").setName("Agent 模型").setDesc("留空使用 Claude Code 当前默认模型，也可填写 sonnet、opus 或完整模型名称。沿用 CLI 已有登录。").addText((text) => text.setPlaceholder("使用 Claude Code 默认模型").setValue(this.plugin.settings.segmentAiModel || "").onChange(async (value) => {
         this.plugin.settings.segmentAiModel = value.trim();
+        this.plugin.invalidateFrenchLookupTranslation();
         await this.plugin.saveSettings();
-        await this.plugin.resetSegmentAiRuntime();
+        await this.plugin.queueSegmentAiReset();
       }));
       new Setting(containerEl).setName("推理强度").setDesc("使用 Claude Code 的 --effort 参数；可用强度取决于所选模型。").addDropdown((dropdown) => {
         dropdown.addOption("", "跟随模型默认值");
@@ -18103,7 +17303,7 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
         dropdown.setValue(this.plugin.settings.segmentAiReasoningEffort || "").onChange(async (value) => {
           this.plugin.settings.segmentAiReasoningEffort = value;
           await this.plugin.saveSettings();
-          await this.plugin.resetSegmentAiRuntime();
+          await this.plugin.queueSegmentAiReset();
         });
       });
       containerEl.createEl("p", {
@@ -18150,7 +17350,7 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
       diagnostics.runtime?.userAgent ? `${diagnostics.runtime.userAgent} · ${diagnostics.status}` : `尚未启动 · ${diagnostics.status}`
     ).addButton((button) => {
       button.setButtonText("应用配置并重启").onClick(async () => {
-        await this.plugin.resetSegmentAiRuntime();
+        await this.plugin.queueSegmentAiReset();
         new Notice("已重置分段 AI 功能运行时。");
         this.display();
       });

@@ -1,7 +1,6 @@
 const { digest, readBytes } = require("./transactions");
-const { isTextPath } = require("./base-cache");
 const { decodeText, mergeText, detectEol, comparisonBlocks } = require("./text-merge");
-const { validateContentPath, HASH_RE } = require("./validation");
+const { validateContentPath, HASH_RE, isTextPath } = require("./validation");
 
 const buildComparison = ({ path, kind, baseHash, baseBytes, localBytes, upstreamBytes }) => {
   const baseText = decodeText(baseBytes);

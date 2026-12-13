@@ -402,6 +402,90 @@ const run = async () => {
   assert.strictEqual(cancelledStorage.text(p), "old");
   assert.strictEqual(cancelledStorage.text(note), "old note");
 
+  for (const failure of ["cancel", "backup", "journal", "cleanup"]) {
+    const preparing = new MemoryStorage();
+    await engine(preparing, fixture({ [p]: "old", [note]: "old note" })).sync();
+    const baseline = preparing.text(`${stateDir}/state.json`);
+    const controller = new AbortController();
+    let backups = 0;
+    preparing.beforeWrite = (path, value) => {
+      if (path.includes("/backup/")) {
+        backups++;
+        if (failure === "cancel" || failure === "cleanup") controller.abort();
+        if (failure === "backup" && backups === 2) throw new Error("backup failed");
+      }
+      if (failure === "journal" && path === journalPath && !JSON.parse(value).phase) throw new Error("journal failed");
+    };
+    const removeFile = preparing.remove.bind(preparing);
+    if (failure === "cleanup") preparing.remove = async () => { throw new Error("cleanup failed"); };
+    const update = engine(preparing, fixture({ [p]: "new", [note]: "new note" }, "v2"));
+    await assert.rejects(update.sync({ signal: controller.signal }), failure === "cancel" ? /已取消/ : new RegExp(failure + " failed"));
+    assert.ok(backups > 0);
+    assert.strictEqual(preparing.text(p), "old");
+    assert.strictEqual(preparing.text(note), "old note");
+    if (failure === "cleanup") {
+      assert.strictEqual(JSON.parse(preparing.text(journalPath)).phase, "cleanup");
+      preparing.remove = removeFile;
+      preparing.files.set(p, bytes("new"));
+      await engine(preparing, remote).cleanupLegacyBaseCache();
+      assert.strictEqual(preparing.text(p), "new", "restart must only clean the interrupted preparation");
+    }
+    assert.strictEqual(preparing.text(`${stateDir}/state.json`), baseline);
+    assert.ok(!preparing.files.has(journalPath));
+    assert.ok(![...preparing.files.keys()].some((path) => path.includes("/backup/")), "no private backup left by " + failure);
+  }
+
+  const neverAttempted = new MemoryStorage();
+  const duringApply = new AbortController();
+  neverAttempted.beforeWrite = (path) => {
+    if (path !== p) return;
+    neverAttempted.files.set(note, bytes("published note"));
+    duringApply.abort();
+  };
+  await assert.rejects(engine(neverAttempted, fixture({ [p]: "new", [note]: "published note" }))
+    .sync({ signal: duringApply.signal }), /已取消/);
+  assert.strictEqual(neverAttempted.text(p), undefined, "abort rolls back the first file");
+  assert.strictEqual(neverAttempted.text(note), "published note", "rollback cannot delete a matching local file it never wrote");
+
+  const interruptedAbort = new MemoryStorage();
+  const rejected = fixture({ [p]: "new", [note]: "published note" });
+  interruptedAbort.beforeCompare = (path, expectedHash, data) => {
+    if (path === note) interruptedAbort.files.set(note, bytes("published note"));
+    if (path === p && data === null) throw new Error("rollback interrupted");
+  };
+  await assert.rejects(engine(interruptedAbort, rejected).sync(), /rollback interrupted/);
+  interruptedAbort.beforeCompare = null;
+  await engine(interruptedAbort, rejected).cleanupLegacyBaseCache();
+  assert.strictEqual(interruptedAbort.text(p), undefined);
+  assert.strictEqual(interruptedAbort.text(note), "published note", "recovery must also skip compare-and-write rejections");
+
+  const running = new MemoryStorage();
+  const crashed = new MemoryStorage();
+  const active = engine(running, rejected);
+  active.onProgress = ({ phase, completed }) => {
+    if (phase === "applying" && completed === 1) crashed.files = new Map(running.files);
+  };
+  await active.sync();
+  assert.strictEqual(crashed.text(p), "new");
+  assert.strictEqual(crashed.text(note), undefined);
+  crashed.files.set(note, bytes("published note"));
+  const progressPath = `${stateDir}/progress-${JSON.parse(crashed.text(journalPath)).id}.json`;
+  assert.ok(!running.files.has(progressPath), "a successful commit clears the progress marker");
+  assert.strictEqual(crashed.text(progressPath), "1");
+  for (const invalid of [null, "-1", "3", '"1"']) {
+    if (invalid === null) crashed.files.delete(progressPath);
+    else crashed.files.set(progressPath, bytes(invalid));
+    await assert.rejects(engine(crashed, rejected).cleanupLegacyBaseCache(), /恢复进度/);
+    assert.strictEqual(crashed.text(p), "new");
+    assert.strictEqual(crashed.text(note), "published note");
+    assert.ok(crashed.files.has(journalPath), "corrupt recovery progress must not consume the journal");
+  }
+  crashed.files.set(progressPath, bytes("1"));
+  await engine(crashed, rejected).cleanupLegacyBaseCache();
+  assert.strictEqual(crashed.text(p), undefined, "crash recovery reverts the attempted prefix");
+  assert.strictEqual(crashed.text(note), "published note", "crash recovery leaves unattempted paths alone");
+  assert.ok(!crashed.files.has(progressPath));
+
   let releaseDownload;
   const pendingRemote = fixture({ [p]: "new" });
   const normalTransport = pendingRemote.transport;

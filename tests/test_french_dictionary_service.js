@@ -178,6 +178,38 @@ async function run() {
   assert.ok(calls.slice(0, 2).every((call) => !call.headers), "public dictionary must not receive the API token");
   await assert.rejects(service.addWord("être", "../invalid"), (error) => error.code === "INVALID_WORDBOOK");
   assert.strictEqual(calls.length, 4, "invalid inputs must not make network requests");
+  let readOptions;
+  const hanging = new FrenchDictionaryService({
+    parseHtml: fixtureDocument,
+    requestUrl: (_request, options) => {
+      readOptions = options;
+      return new Promise(() => {});
+    },
+  });
+  const controller = new AbortController();
+  const pending = hanging.lookup("belles", { signal: controller.signal });
+  controller.abort();
+  assert.ok(readOptions?.signal?.aborted, "closing a lookup must cancel its proxy request");
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.strictEqual(hanging.cache.size, 0);
+  const originalTimeout = global.setTimeout;
+  let expire;
+  try {
+    global.setTimeout = (fn) => { expire = fn; };
+    const timedOut = hanging.lookup("belles");
+    expire();
+    await assert.rejects(timedOut, { code: "NETWORK_ERROR" });
+    assert.strictEqual(readOptions.signal.aborted, true, "timeout releases the native request");
+  } finally { global.setTimeout = originalTimeout; }
+  let statusRequests = 0;
+  const cancelledStatus = new FrenchDictionaryService({
+    getToken: async () => "test-only", requestUrl: async () => { statusRequests += 1; },
+  });
+  const wordbook = new AbortController();
+  const check = cancelledStatus.isWordInWordbook("être", "0", { signal: wordbook.signal });
+  wordbook.abort();
+  await assert.rejects(check, { name: "AbortError" });
+  assert.strictEqual(statusRequests, 0, "closing while retrieving a token must prevent the status request");
   for (let index = 0; index < 81; index += 1) {
     await service.lookup(`mot${String.fromCharCode(97 + Math.floor(index / 26))}${String.fromCharCode(97 + index % 26)}`);
   }

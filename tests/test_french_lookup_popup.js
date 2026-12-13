@@ -643,14 +643,27 @@ async function run() {
   phrases.popup.destroy();
 
   const delayed = deferred();
-  const stale = setup({ lookup: async (query) => query === "premier" ? delayed.promise : result("deuxième") });
+  let dictionarySignal;
+  let statusSignal;
+  const stale = setup({
+    lookup: async (query, options) => {
+      if (query !== "premier") return result("deuxième");
+      dictionarySignal = options?.signal;
+      return delayed.promise;
+    },
+    isWordInWordbook: async (_word, _id, options) => { statusSignal = options.signal; return false; },
+  });
   const first = stale.popup.showLookup(buildFrenchLookup("premier"), null, { doc: stale.doc });
   await flush();
+  stale.popup.invalidateTranslation();
+  assert.strictEqual(dictionarySignal?.aborted, false, "resetting the CLI must leave the dictionary running");
   await stale.popup.showLookup(buildFrenchLookup("deuxième"), null, { doc: stale.doc });
+  assert.strictEqual(dictionarySignal.aborted, true, "replacing a selection cancels its dictionary request");
   delayed.resolve(result("premier"));
   await first;
   assert.strictEqual(stale.popup.titleEl.textContent, "deuxième", "a late response must never replace a newer selection");
   stale.popup.destroy();
+  assert.strictEqual(statusSignal.aborted, true);
 
   const ambiguous = setup({ lookup: async (query) => query === "étaient" ? result(query, { ambiguous: true, definitions: ["être／étayer 候选"], suggestions: [{ headword: "être" }, { headword: "étayer" }] }) : result(query) });
   await ambiguous.popup.showLookup(buildFrenchLookup("étaient", "Ils étaient là."), null, { doc: ambiguous.doc });

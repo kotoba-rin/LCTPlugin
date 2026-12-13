@@ -151,7 +151,7 @@ class BilingualReadingSearch {
     if (scroll) this.scrollToMatch();
   }
 
-  paint() {
+  paint({ activeOnly = false } = {}) {
     const win = this.view.contentRoot().ownerDocument?.defaultView;
     const highlights = win?.CSS?.highlights;
     // Moving a leaf to another Obsidian window changes its highlight registry.
@@ -160,13 +160,16 @@ class BilingualReadingSearch {
       this.highlights.delete(this.activeName);
     }
     this.highlights = highlights;
-    highlights?.delete(this.matchName);
-    highlights?.delete(this.activeName);
     if (this.matches.length && highlights && win.Highlight) {
-      const all = new win.Highlight();
-      for (const range of this.matches) all.add(range);
-      highlights.set(this.matchName, all);
+      if (!activeOnly || !highlights.has(this.matchName)) {
+        const all = new win.Highlight();
+        for (const range of this.matches) all.add(range);
+        highlights.set(this.matchName, all);
+      }
       highlights.set(this.activeName, new win.Highlight(this.matches[this.index]));
+    } else {
+      highlights?.delete(this.matchName);
+      highlights?.delete(this.activeName);
     }
     if (this.count) this.count.textContent = `${this.matches.length ? this.index + 1 : 0} / ${this.matches.length}`;
     if (this.previous) this.previous.disabled = !this.matches.length;
@@ -176,7 +179,7 @@ class BilingualReadingSearch {
   move(direction) {
     if (!this.isOpen || !this.matches.length) return;
     this.index = (this.index + direction + this.matches.length) % this.matches.length;
-    this.paint();
+    this.paint({ activeOnly: true });
     this.scrollToMatch();
   }
 

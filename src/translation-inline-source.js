@@ -2,7 +2,9 @@ const { SegmentParser } = require("../segment-ai/segment-parser");
 
 const parser = new SegmentParser();
 const FOOTNOTE_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\r?\n(?:[ \t]*\r?\n)*(?: {2,}|\t)[^\n]*)*/gm;
-const NOTE_LINK_RE = /^[ \t]*(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/gm;
+const NOTE_LINK_RE = /^[ \t]*(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/im;
+// Consume entire footnotes and navigation links before looking for placeholders inside them.
+const PROTECTED_RE = new RegExp([FOOTNOTE_RE.source, NOTE_LINK_RE.source, /<!--\s*untranslated\s*-->/.source].join("|"), "gim");
 const SEPARATOR_RE = /^(?:[ \t]*)(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
 
 function editError(code, message) {
@@ -11,24 +13,52 @@ function editError(code, message) {
   return error;
 }
 
-function logicalMarkers(source) {
+function indexTranslationSource(text) {
+  const source = String(text || "");
   const comments = parser.parseComments(source);
   const markers = [];
+  const byId = new Map();
+  let cursor = 0;
+  let line = 0;
+  const lineAt = (offset) => {
+    for (; cursor < offset; cursor += 1) {
+      if (source.charCodeAt(cursor) === 10) line += 1;
+    }
+    return line;
+  };
   for (let index = 0; index < comments.length; index += 1) {
     const comment = comments[index];
     const attached = comments[index + 1];
     const attachedGroup = comment.label === "id" && attached
       && /^\s*$/.test(source.slice(comment.end, attached.start))
       && (attached.label === "ids" || (attached.label === "id" && attached.ids.length > 1 && attached.ids[0] === comment.ids[0]));
-    markers.push({
+    const end = attachedGroup ? attached.end : comment.end;
+    const marker = {
       primaryId: comment.ids[0],
       ids: parser.mergeIds(comment.ids, attachedGroup ? attached.ids : []),
       start: comment.start,
-      end: attachedGroup ? attached.end : comment.end,
-    });
+      end,
+      line: lineAt(comment.start),
+      contentLine: lineAt(end),
+      contentEnd: source.length,
+    };
+    if (markers.length) markers.at(-1).contentEnd = marker.start;
+    markers.push(marker);
+    // A duplicate alias invalidates every group containing it.
+    for (const id of marker.ids) byId.set(id, byId.has(id) ? null : marker);
     if (attachedGroup) index += 1;
   }
-  return markers;
+  return {
+    source, markers,
+    readSegment(requestedId) {
+      const id = parser.normalizeId(requestedId);
+      const marker = byId.get(id);
+      if (marker === undefined) throw editError("TranslationSegmentMissing", `找不到译文分段：${id}`);
+      const conflict = marker ? marker.ids.find((alias) => byId.get(alias) !== marker) : id;
+      if (conflict) throw editError("TranslationSegmentConflict", `分段 ID ${conflict} 对应多个段落，无法安全编辑。`);
+      return segmentSnapshot(source, marker, id);
+    },
+  };
 }
 
 function mergeRanges(ranges) {
@@ -41,14 +71,15 @@ function mergeRanges(ranges) {
   return merged;
 }
 
+function replacePlaceholders(markdown, replacement) {
+  return markdown.replace(PROTECTED_RE, (match) => match.startsWith("<!--") ? replacement() : match);
+}
+
 function protectedRanges(markdown) {
   const ranges = [];
-  const addMatches = (regex) => {
-    for (const match of markdown.matchAll(regex)) ranges.push({ start: match.index, end: match.index + match[0].length });
-  };
-  addMatches(/<!--\s*untranslated\s*-->/gi);
-  addMatches(FOOTNOTE_RE);
-  addMatches(NOTE_LINK_RE);
+  for (const match of markdown.matchAll(PROTECTED_RE)) {
+    ranges.push({ start: match.index, end: match.index + match[0].length });
+  }
   let merged = mergeRanges(ranges);
   const withoutProtected = (start, end) => {
     let cursor = start;
@@ -81,22 +112,12 @@ function protectedRanges(markdown) {
 }
 
 function readTranslationSegment(text, requestedId) {
-  const source = String(text || "");
-  const normalizedId = parser.normalizeId(requestedId);
-  const markers = logicalMarkers(source);
-  const matches = markers.filter((marker) => marker.ids.includes(normalizedId));
-  if (matches.length !== 1) {
-    throw editError(matches.length ? "TranslationSegmentConflict" : "TranslationSegmentMissing", matches.length
-      ? `分段 ID ${normalizedId} 对应多个段落，无法安全编辑。`
-      : `找不到译文分段：${normalizedId}`);
-  }
-  const marker = matches[0];
-  for (const id of marker.ids) {
-    if (markers.filter((candidate) => candidate.ids.includes(id)).length !== 1) {
-      throw editError("TranslationSegmentConflict", `分段 ID ${id} 对应多个段落，无法安全编辑。`);
-    }
-  }
-  const contentEnd = markers[markers.indexOf(marker) + 1]?.start ?? source.length;
+  // Editors and atomic saves always read the latest file, independently of the preview cache.
+  return indexTranslationSource(text).readSegment(requestedId);
+}
+
+function segmentSnapshot(source, marker, normalizedId) {
+  const { contentEnd, contentLine } = marker;
   const content = source.slice(marker.end, contentEnd);
   const ranges = protectedRanges(content);
   const bodyRanges = [];
@@ -110,8 +131,8 @@ function readTranslationSegment(text, requestedId) {
     bodyRanges.push({
       start: absoluteStart,
       end: absoluteEnd,
-      startLine: parser.lineAtOffset(source, absoluteStart),
-      endLine: parser.lineAtOffset(source, absoluteEnd),
+      startLine: contentLine + parser.lineAtOffset(content, absoluteStart - marker.end),
+      endLine: contentLine + parser.lineAtOffset(content, absoluteEnd - marker.end),
     });
   };
   let cursor = 0;
@@ -130,8 +151,8 @@ function readTranslationSegment(text, requestedId) {
     markerText: source.slice(marker.start, marker.end),
     contentStart: marker.end,
     contentEnd,
-    startLine: bodyRanges[0]?.startLine ?? parser.lineAtOffset(source, marker.end),
-    endLine: bodyRanges[bodyRanges.length - 1]?.endLine ?? parser.lineAtOffset(source, marker.end),
+    startLine: bodyRanges[0]?.startLine ?? contentLine,
+    endLine: bodyRanges[bodyRanges.length - 1]?.endLine ?? contentLine,
     bodyRanges,
     markdown,
   };
@@ -201,7 +222,7 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown) {
   const replacement = String(replacementMarkdown ?? "").replace(/\r\n/g, "\n").trim();
   if (/<!--\s*(?:ids?\b|untranslated\b)/i.test(replacement)
       || /^ {0,3}\[\^[^\]\n]+\]:/m.test(replacement)
-      || Array.from(replacement.matchAll(NOTE_LINK_RE)).length) {
+      || NOTE_LINK_RE.test(replacement)) {
     throw editError("InvalidTranslationEdit", "请勿在段落内容中加入分段 ID、未翻译标记、全章脚注定义或阅读笔记链接。");
   }
   if (replacement === current.markdown) return source;
@@ -211,7 +232,7 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown) {
     const content = source.slice(current.contentStart, current.contentEnd);
     const insertion = replacement.replace(/\n/g, newline);
     let inserted = false;
-    let updated = content.replace(/<!--\s*untranslated\s*-->/gi, () => {
+    let updated = replacePlaceholders(content, () => {
       const value = inserted ? "" : insertion;
       inserted = true;
       return value;
@@ -222,7 +243,7 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown) {
     }
     return source.slice(0, current.contentStart) + updated + source.slice(current.contentEnd);
   }
-  const pairs = lineMatches(current.markdown, replacement);
+  const pairs = bodyRanges.length > 1 ? lineMatches(current.markdown, replacement) : [];
   const gaps = [];
   let oldOffset = 0;
   for (let index = 0; index < bodyRanges.length - 1; index += 1) {
@@ -243,9 +264,10 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown) {
     cursor = Math.max(cursor, gap.end);
   }
   edited += replacement.slice(cursor);
-  let prefix = source.slice(0, bodyRanges[0].start);
-  if (replacement) prefix = prefix.replace(/<!--\s*untranslated\s*-->/gi, (match, offset) => offset >= current.contentStart ? "" : match);
-  return prefix + edited.replace(/\n/g, newline) + source.slice(bodyRanges[bodyRanges.length - 1].end);
+  const content = source.slice(current.contentStart, bodyRanges[0].start)
+    + edited.replace(/\n/g, newline) + source.slice(bodyRanges.at(-1).end, current.contentEnd);
+  const updated = replacement ? replacePlaceholders(content, () => "") : content;
+  return source.slice(0, current.contentStart) + updated + source.slice(current.contentEnd);
 }
 
-module.exports = { readTranslationSegment, replaceTranslationSegment };
+module.exports = { indexTranslationSource, readTranslationSegment, replaceTranslationSegment };

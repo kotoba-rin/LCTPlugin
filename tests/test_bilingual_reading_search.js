@@ -272,6 +272,13 @@ function run() {
   large.controller.open();
   inputQuery(large, "cible");
   assert.strictEqual(count(large), "1 / 6000");
+  const registry = large.doc.defaultView.CSS.highlights;
+  const allMatches = registry.get(large.controller.matchName);
+  large.controller.move(1);
+  assert.strictEqual(count(large), "2 / 6000");
+  assert.strictEqual(registry.get(large.controller.matchName) === allMatches, true,
+    "moving to the next result should not rebuild all 6000 highlights");
+  assert.ok(registry.get(large.controller.activeName).has(large.controller.matches[1]));
   for (const [index, { first, suffix }] of boundaries.entries()) {
     const [crossInline, sameNode] = large.controller.matches.slice(index * 2, index * 2 + 2);
     assert.strictEqual(crossInline.startContainer, first);

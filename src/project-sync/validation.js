@@ -16,6 +16,14 @@ const asBytes = (value) => {
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
   throw new Error("同步下载没有返回二进制文件。");
 };
+const decodeText = (bytes) => {
+  if (bytes === null || bytes === undefined) return null;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(asBytes(bytes));
+    return text.includes("\0") ? null : text;
+  } catch { return null; }
+};
+const isTextPath = (path) => /\.(?:md|txt|csv)$/i.test(path) || path === "LICENSE";
 const sha256 = (value) => createHash("sha256").update(asBytes(value)).digest("hex");
 const encodeJson = (value) => Buffer.from(JSON.stringify(value, null, 2));
 const parseJson = (value, label) => {
@@ -123,4 +131,4 @@ const validateManifest = (value, latest, endpointUrl) => {
   return { ...value, files, total_size: total, ...(knowledgeEntries === undefined ? {} : { knowledge_entries: knowledgeEntries }) };
 };
 
-module.exports = { DEFAULT_PROJECT_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
+module.exports = { DEFAULT_PROJECT_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };

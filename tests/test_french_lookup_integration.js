@@ -249,6 +249,7 @@ async function run() {
   assert.strictEqual(translators[0].destroyed, 1);
   assert.strictEqual(popups[1].started, 1);
   plugin.onunload();
+  assert.strictEqual(plugin.getEudicToken(), "", "session-only tokens expire on plugin unload");
   assert.strictEqual(popups[1].destroyed, 1, "unloading the plugin must destroy its current popup controller");
   assert.strictEqual(translators[1].destroyed, 1, "unloading the plugin must cancel its current translation controller");
   plugin.loadData = async () => ({

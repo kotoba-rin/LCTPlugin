@@ -99,10 +99,11 @@ const SEGMENT_ID_RE = /\bs\d+b?-\d+-(\d+)\b/gi;
 const SEMINAR_RE = /<!--\s*seminar:\s*([^>\s]+)\s*-->/i;
 const LESSON_RE = /<!--\s*lesson:\s*([^>\s]+)\s*-->/i;
 const UNTRANSLATED_RE = /<!--\s*untranslated\s*-->/gi;
+const MAX_SEGMENT_PREVIEWS = 128;
 const MARKDOWN_RENDER_COMPONENT_KEY = "__lacanMarkdownRenderComponent";
 const LACAN_LESSON_LIST_VIEW_TYPE = "lacan-lesson-list";
 const LACAN_KNOWLEDGE_LIST_VIEW_TYPE = "lacan-knowledge-list";
-const DEFAULT_PROJECT_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/project";
+const { DEFAULT_PROJECT_ENDPOINT } = require("./project-sync/validation");
 const PROJECT_GRAPH_CARD_QUERY = String.raw`path:/^知识库\/[^\/]+\.md$/`;
 const PROJECT_GRAPH_TRANSLATION_QUERY = String.raw`path:/^texts\/[^\/]+\/translation\/[^\/]+\.md$/`;
 const PROJECT_GRAPH_QUERY = `(${PROJECT_GRAPH_CARD_QUERY} OR ${PROJECT_GRAPH_TRANSLATION_QUERY}) -file:/^(README|index|SUMMARY)(\\.md)?$/`;
@@ -306,7 +307,6 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.readingToolbarRenderTimer = null;
     this.syncInProgress = false;
     this.projectSyncController = null;
-    this.startupSyncTimer = null;
     this.createdFileTimers = new Set();
     this.progressWritePaths = new Set();
     this.progressDirtyPaths = new Set();
@@ -439,7 +439,10 @@ module.exports = class LacanTranslationHelper extends Plugin {
     );
 
     for (const eventName of ["create", "modify", "delete", "rename"]) {
-      this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath)));
+      this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => {
+        if (eventName === "delete" || eventName === "rename") this.segmentPreviewCache.clear();
+        this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath);
+      }));
     }
     this.registerEvent(this.app.workspace.on("editor-change", (_editor, info) =>
       this.getKnowledgeLibrary().scheduleRefreshForChange(info?.file || this.app.workspace.getActiveFile?.())));
@@ -451,23 +454,9 @@ module.exports = class LacanTranslationHelper extends Plugin {
       })
     );
 
-    this.registerEvent(
-      this.app.workspace.on("active-leaf-change", () => {
-        this.scheduleReadingToolbarRender();
-      })
-    );
-
-    this.registerEvent(
-      this.app.workspace.on("layout-change", () => {
-        this.scheduleReadingToolbarRender();
-      })
-    );
-
-    this.registerEvent(
-      this.app.workspace.on("file-open", () => {
-        this.scheduleReadingToolbarRender();
-      })
-    );
+    for (const event of ["active-leaf-change", "layout-change", "file-open"]) {
+      this.registerEvent(this.app.workspace.on(event, () => this.scheduleReadingToolbarRender()));
+    }
 
     this.registerProjectBasesView();
 
@@ -554,10 +543,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.translationPreviewCleanups?.clear();
     this.frenchLookupPopup?.destroy();
     this.frenchLookupTranslator?.destroy();
-    if (this.startupSyncTimer) {
-      window.clearTimeout(this.startupSyncTimer);
-      this.startupSyncTimer = null;
-    }
+    this.eudicSessionToken = "";
     for (const timer of this.createdFileTimers) {
       window.clearTimeout(timer);
     }
@@ -670,6 +656,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       });
       this.segmentAiRuntime = this.createSegmentAiRuntime();
       const provider = normalizeProvider(this.settings.segmentAiProvider);
+      this.segmentAiWorkspaceProvider = provider;
       const runtime = this.segmentAiRuntime;
       this.segmentAiSkillCatalog = new CodexSkillCatalog({
         vaultRoot: this.getVaultBasePath(),
@@ -779,9 +766,13 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   setSegmentAiProvider(value) {
+    return this.queueSegmentAiChange(() => this.performSegmentAiProviderSwitch(value));
+  }
+
+  queueSegmentAiChange(change) {
     const task = (this.segmentAiProviderSwitchPromise || Promise.resolve())
       .catch(() => {})
-      .then(() => this.performSegmentAiProviderSwitch(value));
+      .then(change);
     this.segmentAiProviderSwitchPromise = task;
     const clear = () => {
       if (this.segmentAiProviderSwitchPromise === task) this.segmentAiProviderSwitchPromise = null;
@@ -823,42 +814,41 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   setSegmentAiCliPath(provider, value) {
-    const task = (this.segmentAiProviderSwitchPromise || Promise.resolve())
-      .catch(() => {})
-      .then(() => this.performSetSegmentAiCliPath(provider, value));
-    this.segmentAiProviderSwitchPromise = task;
-    const clear = () => {
-      if (this.segmentAiProviderSwitchPromise === task) this.segmentAiProviderSwitchPromise = null;
-    };
-    task.then(clear, clear);
-    return task;
+    return this.queueSegmentAiChange(() => this.performSetSegmentAiCliPath(provider, value));
   }
 
   async performSetSegmentAiCliPath(provider, value) {
     provider = normalizeProvider(provider);
     const cliPath = String(value || "").trim();
-    if (cliPath === this.getSegmentAiCliPath(provider)) return;
+    const previousPath = this.getSegmentAiCliPath(provider);
+    if (cliPath === previousPath) return;
+    const active = provider === normalizeProvider(this.settings.segmentAiProvider);
+    const profile = active ? this.settings : this.settings.segmentAiProviderProfiles?.[provider];
+    const emptyCatalogs = {
+      segmentAiModelCatalog: [], segmentAiModelCatalogUpdatedAt: 0,
+      segmentAiSkillCatalog: [], segmentAiSkillCatalogUpdatedAt: 0,
+    };
+    const previousCatalogs = profile && Object.fromEntries(
+      Object.keys(emptyCatalogs).map((key) => [key, profile[key]])
+    );
     setMachineCliPath(this.settings, provider, cliPath);
-    if (this.segmentAiCliDetections) delete this.segmentAiCliDetections[provider];
-    if (provider !== normalizeProvider(this.settings.segmentAiProvider)) {
-      const profile = this.settings.segmentAiProviderProfiles?.[provider];
-      if (profile) {
-        profile.segmentAiModelCatalog = [];
-        profile.segmentAiModelCatalogUpdatedAt = 0;
-        profile.segmentAiSkillCatalog = [];
-        profile.segmentAiSkillCatalogUpdatedAt = 0;
-      }
-      await this.saveSettings();
-      return;
+    if (profile) Object.assign(profile, emptyCatalogs);
+    if (active) {
+      this.segmentAiModelDiscoveryPromise = null;
+      this.segmentAiSkillDiscoveryPromise = null;
     }
-    this.segmentAiModelDiscoveryPromise = null;
-    this.settings.segmentAiModelCatalog = [];
-    this.settings.segmentAiModelCatalogUpdatedAt = 0;
-    this.settings.segmentAiSkillCatalog = [];
-    this.settings.segmentAiSkillCatalogUpdatedAt = 0;
-    this.invalidateFrenchLookupTranslation();
-    await this.saveSettings();
-    await this.resetSegmentAiRuntime();
+    try {
+      await this.saveSettings();
+    } catch (error) {
+      setMachineCliPath(this.settings, provider, previousPath);
+      if (profile) Object.assign(profile, previousCatalogs);
+      throw error;
+    }
+    if (this.segmentAiCliDetections) delete this.segmentAiCliDetections[provider];
+    if (active) {
+      this.invalidateFrenchLookupTranslation();
+      await this.resetSegmentAiRuntime();
+    }
   }
 
   async discoverSegmentAiCli(provider) {
@@ -876,10 +866,21 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return state;
   }
 
+  queueSegmentAiReset() {
+    return this.queueSegmentAiChange(() => this.resetSegmentAiRuntime());
+  }
+
   async resetSegmentAiRuntime() {
     this.segmentAiModelDiscoveryPromise = null;
+    this.segmentAiSkillDiscoveryPromise = null;
     if (this.segmentAiRuntime) {
       await this.segmentAiRuntime.shutdown();
+    }
+    // The debounced draft belongs to the store we are about to replace.
+    if (this.segmentAiEphemeralPersistTimer) {
+      clearTimeout(this.segmentAiEphemeralPersistTimer);
+      this.segmentAiEphemeralPersistTimer = null;
+      await this.persistSegmentAiWorkspaceSnapshot();
     }
     this.segmentAiSkillChangeUnsubscribe?.();
     this.segmentAiSkillChangeUnsubscribe = null;
@@ -887,7 +888,6 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.segmentAiController = null;
     this.segmentAiWorkspaceStore = null;
     this.segmentAiSkillCatalog = null;
-    this.segmentAiSkillDiscoveryPromise = null;
     this.initializeSegmentAi();
     this.refreshSegmentAiEntrances();
   }
@@ -950,7 +950,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         throw new Error("本地 Agent 的 Skill 清单尚未初始化。");
       }
       const skills = await catalog.refresh({ forceReload });
-      if (this.segmentAiSkillCatalog !== catalog) {
+      if (this.segmentAiSkillCatalog !== catalog || this.segmentAiSkillDiscoveryPromise !== discovery) {
         throw new Error("Agent 配置已变化，请刷新当前 Agent 的 Skills。");
       }
       this.settings.segmentAiSkillCatalog = skills;
@@ -1157,11 +1157,15 @@ module.exports = class LacanTranslationHelper extends Plugin {
     if (!this.segmentAiWorkspaceStore) {
       return;
     }
-    const { conversations, workspace } =
-      this.segmentAiWorkspaceStore.serialize();
-    this.settings.segmentAiConversations = conversations;
-    this.settings.segmentAiWorkspace = workspace;
-    this.settings.segmentAiSchemaVersion = 2;
+    // Shutdown can schedule a final draft after the active profile switches.
+    const provider = this.segmentAiWorkspaceProvider;
+    const profile = !provider || provider === normalizeProvider(this.settings.segmentAiProvider)
+      ? this.settings : this.settings.segmentAiProviderProfiles?.[provider];
+    if (!profile) return;
+    const { conversations, workspace } = this.segmentAiWorkspaceStore.serialize();
+    profile.segmentAiConversations = conversations;
+    profile.segmentAiWorkspace = workspace;
+    profile.segmentAiSchemaVersion = 2;
     await this.saveSettings();
   }
 
@@ -2068,8 +2072,11 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
-  async saveSettings() {
-    await this.saveData(this.settings);
+  saveSettings() {
+    // A slow workspace write must not finish after a newer settings change.
+    const write = (this.settingsSavePromise || Promise.resolve()).then(() => this.saveData(this.settings));
+    this.settingsSavePromise = write.catch(() => {});
+    return write;
   }
 
   getPluginRequest() {
@@ -2280,7 +2287,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   createProjectSyncEngine(onProgress) {
-    const { ProjectSyncEngine } = require("./project-sync");
+    const { ProjectSyncEngine } = require("./project-sync/engine");
     const endpointUrl = this.settings.projectEndpointUrl || DEFAULT_PROJECT_ENDPOINT;
     const stateDir = `${this.app.vault.configDir || ".obsidian"}/plugins/lacan-translation-helper/project-sync`;
     const key = JSON.stringify([endpointUrl, stateDir]);
@@ -3237,7 +3244,15 @@ module.exports = class LacanTranslationHelper extends Plugin {
       content: this.segmentPreviewContent(text, normalizedSegmentId),
     }));
     this.segmentPreviewCache.set(cacheKey, promise);
-    return promise;
+    if (this.segmentPreviewCache.size > MAX_SEGMENT_PREVIEWS) {
+      this.segmentPreviewCache.delete(this.segmentPreviewCache.keys().next().value);
+    }
+    try {
+      return await promise;
+    } catch (error) {
+      if (this.segmentPreviewCache.get(cacheKey) === promise) this.segmentPreviewCache.delete(cacheKey);
+      throw error;
+    }
   }
 
   segmentPreviewContent(text, segmentId) {
@@ -4286,7 +4301,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.segmentAiEnabled = value;
             await this.plugin.saveSettings();
-            await this.plugin.resetSegmentAiRuntime();
+            await this.plugin.queueSegmentAiReset();
             this.display();
           });
       });
@@ -4358,6 +4373,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
             .setValue(selectedModel)
             .onChange(async (value) => {
               this.plugin.settings.segmentAiModel = String(value || "").trim();
+              this.plugin.invalidateFrenchLookupTranslation();
               this.plugin.settings.segmentAiReasoningEffort =
                 coerceCodexReasoningEffort(
                   modelCatalog,
@@ -4365,7 +4381,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
                   this.plugin.settings.segmentAiReasoningEffort
                 );
               await this.plugin.saveSettings();
-              await this.plugin.resetSegmentAiRuntime();
+              await this.plugin.queueSegmentAiReset();
               this.display();
             });
         })
@@ -4376,7 +4392,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
               button.setDisabled(true);
               button.setButtonText("获取中...");
               try {
-                await this.plugin.resetSegmentAiRuntime();
+                await this.plugin.queueSegmentAiReset();
                 const models = await this.plugin.discoverSegmentAiModels();
                 new Notice(`已从 Codex 获取 ${models.length} 个可用模型及其推理强度。`);
               } catch (error) {
@@ -4449,7 +4465,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
                 value || ""
               ).trim();
               await this.plugin.saveSettings();
-              await this.plugin.resetSegmentAiRuntime();
+              await this.plugin.queueSegmentAiReset();
               this.display();
             });
         });
@@ -4464,8 +4480,9 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.segmentAiModel || "")
           .onChange(async (value) => {
             this.plugin.settings.segmentAiModel = value.trim();
+            this.plugin.invalidateFrenchLookupTranslation();
             await this.plugin.saveSettings();
-            await this.plugin.resetSegmentAiRuntime();
+            await this.plugin.queueSegmentAiReset();
           }));
       new Setting(containerEl)
         .setName("推理强度")
@@ -4479,7 +4496,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
             .onChange(async (value) => {
               this.plugin.settings.segmentAiReasoningEffort = value;
               await this.plugin.saveSettings();
-              await this.plugin.resetSegmentAiRuntime();
+              await this.plugin.queueSegmentAiReset();
             });
         });
       containerEl.createEl("p", {
@@ -4547,7 +4564,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
         button
           .setButtonText("应用配置并重启")
           .onClick(async () => {
-            await this.plugin.resetSegmentAiRuntime();
+            await this.plugin.queueSegmentAiReset();
             new Notice("已重置分段 AI 功能运行时。");
             this.display();
           });

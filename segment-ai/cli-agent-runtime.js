@@ -7,6 +7,7 @@ const { discoverCli, buildCliInvocation } = require("./cli-discovery");
 
 const PROVIDER_NAMES = { claude: "Claude Code", deepseek: "DeepSeek Harness" };
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+const MAX_CACHED_THREADS = 5; // Matches the workspace's maximum open sessions.
 
 class CliAgentRuntimeError extends Error {
   constructor(code, message, details = {}) {
@@ -55,7 +56,7 @@ class CliAgentRuntime {
     stopTimeoutMs = 1500,
     terminateProcess = terminateProcessTree,
   } = {}) {
-    if (!PROVIDER_NAMES[provider] || !path.isAbsolute(String(vaultRoot || ""))) {
+    if (!Object.hasOwn(PROVIDER_NAMES, provider) || !path.isAbsolute(String(vaultRoot || ""))) {
       throw new TypeError("CliAgentRuntime requires a supported provider and absolute vaultRoot.");
     }
     this.provider = provider;
@@ -116,7 +117,20 @@ class CliAgentRuntime {
     const cached = this.completedThreads.get(threadId);
     // Headless CLIs expose resume on the next task, but no read-only history RPC.
     // Controllers keep persisted messages; never run a paid task to read history.
-    return cached ? { ...cached } : { threadId, text: "", status: "unknown" };
+    return cached ? { ...cached.result } : { threadId, text: "", status: "unknown" };
+  }
+
+  cacheResult(result) {
+    if (this.closed || !result.threadId) return;
+    this.completedThreads.delete(result.threadId);
+    this.completedThreads.set(result.threadId, { result, bytes: Buffer.byteLength(result.text) });
+    let bytes = 0;
+    for (const entry of this.completedThreads.values()) bytes += entry.bytes;
+    for (const [id, entry] of this.completedThreads) {
+      if (this.completedThreads.size <= MAX_CACHED_THREADS && bytes <= MAX_OUTPUT_BYTES) break;
+      this.completedThreads.delete(id);
+      bytes -= entry.bytes;
+    }
   }
 
   nativeSessionId(threadId) {
@@ -150,7 +164,6 @@ class CliAgentRuntime {
       interrupted: false, failure: null, terminal: false, started: false,
       child: null, closed: false, settled: false,
     };
-    active.exited = new Promise((resolve) => { active.resolveExit = resolve; });
     active.finished = new Promise((resolve) => { active.resolveFinished = resolve; });
     this.activeTurns.set(active.turnId, active);
     let artifacts;
@@ -172,7 +185,7 @@ class CliAgentRuntime {
       const invocation = buildCliInvocation(cli, args);
       active.policyNonce = artifacts.nonce;
       const result = await this.execute(active, invocation, cli.environment || this.environment, task);
-      if (result.threadId) this.completedThreads.set(result.threadId, result);
+      this.cacheResult(result);
       return { ...result, model: selectedModel, effort: selectedEffort };
     } catch (error) {
       this.diagnostics.lastErrorCode = error.code || "CliTurnFailed";
@@ -180,7 +193,6 @@ class CliAgentRuntime {
     } finally {
       // Retain an unconfirmed process so a second resume cannot claim its session.
       if (!active.child || active.closed) this.activeTurns.delete(active.turnId);
-      if (!active.child || active.closed) active.resolveExit();
       try {
         if (artifacts && (!active.child || active.closed)) await artifacts.dispose();
         else if (artifacts) active.disposeArtifacts = artifacts.dispose;
@@ -191,7 +203,6 @@ class CliAgentRuntime {
   execute(active, invocation, environment, task) {
     return new Promise((resolve, reject) => {
       let buffer = "";
-      let stderr = "";
       const finish = (error, result) => {
         if (active.settled) return;
         active.settled = true;
@@ -202,7 +213,7 @@ class CliAgentRuntime {
         else resolve(result);
       };
       const consume = (line) => {
-        if (!line.trim() || active.failure) return;
+        if (!line.trim() || active.stopping || active.settled) return;
         let event;
         try { event = JSON.parse(line); }
         catch {
@@ -233,8 +244,10 @@ class CliAgentRuntime {
       active.timeout = setTimeout(() => this.stopWithFailure(active,
         this.error("TurnTimeout", "本地 Agent 响应超时，已请求停止。")), this.turnTimeoutMs);
       active.child.stdout.setEncoding("utf8");
-      active.child.stderr.setEncoding("utf8");
+      // Drain stderr without retaining arbitrary credentials or echoed prompts.
+      active.child.stderr.resume();
       active.child.stdout.on("data", (chunk) => {
+        if (active.stopping || active.settled) return;
         buffer += chunk;
         if (Buffer.byteLength(buffer, "utf8") > MAX_OUTPUT_BYTES) {
           this.stopWithFailure(active, this.error("CliOutputLimit", "CLI 返回的单个事件过大，已停止本次解读。"));
@@ -248,19 +261,16 @@ class CliAgentRuntime {
           consume(line);
         }
       });
-      active.child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
       active.child.stdin.on("error", (cause) => {
         if (cause.code !== "EPIPE" && !active.interrupted) this.stopWithFailure(active,
           this.error("CliInputFailed", "无法把请求发送给本地 CLI。", { cause }));
       });
       active.child.on("error", (cause) => {
         active.closed = true;
-        active.resolveExit();
         finish(this.error("CliLaunchFailed", `无法启动 ${PROVIDER_NAMES[this.provider]}，请检查路径与本机安装。`, { cause }));
       });
       active.child.on("close", (code, signal) => {
         active.closed = true;
-        active.resolveExit();
         clearTimeout(active.killTimeout);
         clearTimeout(active.stopDeadline);
         if (buffer.trim()) consume(buffer);
@@ -269,7 +279,7 @@ class CliAgentRuntime {
         if (active.failure) return finish(active.failure);
         if (active.interrupted) return finish(null, this.result(active, "interrupted"));
         if (code !== 0) return finish(this.error("CliTurnFailed",
-          `${PROVIDER_NAMES[this.provider]} 执行失败${signal ? `（${signal}）` : `（退出码 ${code}）`}。${cleanDiagnostic(stderr)}`));
+          `${PROVIDER_NAMES[this.provider]} 执行失败${signal ? `（${signal}）` : `（退出码 ${code}）`}。请在终端检查 CLI 配置和登录状态。`));
         if (!active.terminal || !active.started) return finish(this.error("CliProtocolError",
           "CLI 已退出，但没有返回完整的会话和完成事件，请检查 CLI 版本。"));
         if (!active.text.trim()) return finish(this.error("EmptyAgentResponse", "本地 Agent 已结束，但没有返回可显示的回答。"));
@@ -325,12 +335,12 @@ class CliAgentRuntime {
       }
     } else if (event.type === "result") {
       if (event.is_error === true || (event.subtype && event.subtype !== "success")) {
-        throw this.error("CliTurnFailed", cleanDiagnostic(event.result || event.errors?.join("\n") || "Claude Code 未能完成回答。"));
+        throw this.error("CliTurnFailed", "Claude Code 未能完成回答，请检查模型配置和登录状态。");
       }
       if (typeof event.result === "string") this.updateText(active, event.result);
       active.terminal = true;
     } else if (event.type === "error") {
-      throw this.error("CliTurnFailed", cleanDiagnostic(event.message || event.error?.message || "Claude Code 执行失败。"));
+      throw this.error("CliTurnFailed", "Claude Code 执行失败，请检查模型配置和登录状态。");
     }
   }
 
@@ -348,26 +358,28 @@ class CliAgentRuntime {
     } else if (event.type === "text") {
       this.updateText(active, active.text + String(event.text || ""));
     } else if (event.type === "final") {
-      this.startSession(active, event.sessionId);
       if (!active.policyConfirmed) throw this.error("CliPolicyUnavailable", "DeepSeek Harness 未确认只读工具限制。");
+      this.startSession(active, event.sessionId);
       if (event.reason?.kind !== "completed") {
-        throw this.deepSeekError(event.reason?.error, `DeepSeek Harness 未完成回答（${event.reason?.kind || "无完成原因"}）。`);
+        throw this.deepSeekError(event.reason?.error);
       }
       this.updateText(active, event.text);
       active.terminal = true;
     } else if (event.type === "error") {
-      throw this.deepSeekError(event.error || event, event.message || "DeepSeek Harness 执行失败。");
+      throw this.deepSeekError(event.error || event);
     }
   }
 
-  deepSeekError(error, fallback) {
+  deepSeekError(error) {
     if (error?.code === "MISSING_CREDENTIAL") {
       return this.error("DeepSeekMissingCredential", "DeepSeek Harness 未找到当前模型的 API Key（MISSING_CREDENTIAL）。请在 Harness 的“模型”页面保存该服务的密钥后重试。");
     }
-    if (Number(error?.status) === 401) {
+    const status = Number(error?.status);
+    if (status === 401) {
       return this.error("DeepSeekUnauthorized", "模型服务拒绝了当前凭据（HTTP 401）。请在 Harness 中核对 API Key 与服务地址是否匹配。");
     }
-    return this.error("CliTurnFailed", cleanDiagnostic(error?.message || fallback));
+    const detail = Number.isInteger(status) && status >= 400 && status < 600 ? `（HTTP ${status}）` : "";
+    return this.error("CliTurnFailed", `DeepSeek Harness 未能完成回答${detail}，请检查模型配置和服务状态。`);
   }
 
   emit(active, event) {
@@ -411,6 +423,7 @@ class CliAgentRuntime {
 
   async shutdown() {
     this.closed = true;
+    this.completedThreads.clear();
     const active = [...this.activeTurns.values()];
     await this.interrupt();
     if (active.length === 0) return;
@@ -502,13 +515,6 @@ function extractClaudeText(content) {
   return (Array.isArray(content) ? content : [])
     .filter((block) => block.type === "text" && typeof block.text === "string")
     .map((block) => block.text).join("");
-}
-
-function cleanDiagnostic(value) {
-  return String(value || "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/(Bearer\s+)[^\s]+/gi, "$1[redacted]")
-    .replace(/((?:api[_-]?key|auth[_-]?token)\s*[=:]\s*)[^\s,;]+/gi, "$1[redacted]")
-    .trim().slice(0, 1800);
 }
 
 function terminateProcessTree(child, signal, platform) {

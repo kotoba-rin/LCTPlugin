@@ -18,7 +18,7 @@ const resolveConflict = async (engine, path, { expectedLocalHash, expectedUpstre
     baseline: comparison.baseHash, incomingPath: conflict.incomingPath, upstreamVersion: conflict.upstreamVersion || state.version,
     file: upstreamBytes === null ? null : { path, sha256: comparison.upstreamHash, size: upstreamBytes.length } };
   const result = await engine.applyPlans([plan], state, { version: state.version, source_revision: state.source_revision, manifest_sha256: state.manifest_sha256 }, undefined,
-    { preservedConflicts: (state.conflicts || []).filter((entry) => entry.path !== path), strict: true });
+    { preservedConflicts: (state.conflicts || []).filter((entry) => entry.path !== path) });
   return { ...result, downloadedFiles: 0, usedArchive: false, resolvedPath: path };
 };
 

@@ -84,8 +84,9 @@ const makeRuntime = (turnHandler, options = {}) => {
           case "initialize": process.respond(message, { userAgent: "test", platformOs: "test" }); break;
           case "account/read": process.respond(message, { requiresOpenaiAuth: false }); break;
           case "config/read": process.respond(message, { config: { mcp_servers: {} } }); break;
-          case "thread/start": process.respond(message, threadResponse); break;
-          case "app/list": process.respond(message, { data: [] }); break;
+          case "thread/resume":
+          case "thread/start": process.respond(message, options.thread || threadResponse); break;
+          case "app/list": process.respond(message, options.apps ? options.apps(message.params.cursor) : { data: [] }); break;
           case "turn/start": turnHandler(message, process); break;
           case "turn/interrupt":
             process.respond(message, {});
@@ -128,6 +129,65 @@ async function testTurnOutputLimits() {
   }, { maxTurnOutputBytes: 6, ignoreInterrupt: true });
   await assert.rejects(fixture.runtime.runTurn({ prompt: "test" }), (error) => error.code === "CliOutputLimit");
   assert.strictEqual(fixture.child().killed, true, "an unconfirmed stop must close the shared runtime");
+}
+
+async function testRestrictedThreadValidation() {
+  const cases = [
+    [{}, { threadId: "different" }, "ThreadUnavailable"],
+    [{ thread: { ...threadResponse, sandbox: { type: "readOnly", networkAccess: true } } }, {}, "ReadOnlyBoundaryRejected"],
+    [{ thread: { ...threadResponse, cwd: "" } }, {}, "ReadOnlyBoundaryRejected"],
+    [{ thread: { ...threadResponse, runtimeWorkspaceRoots: ["."] } }, {}, "ReadOnlyBoundaryRejected"],
+    [{ apps: () => ({}) }, {}, "AppServerIncompatible"],
+    [{ apps: () => ({ data: [], nextCursor: "again" }) }, {}, "AppServerIncompatible"],
+    [{ apps: (cursor) => cursor === "second"
+      ? { data: [{ id: "enabled", isAccessible: true, isEnabled: true }] }
+      : { data: [], nextCursor: "second" } }, {}, "ExternalToolsAvailable"],
+  ];
+  for (const [options, params, code] of cases) {
+    const fixture = makeRuntime((request, child) => child.respond(request, {}), options);
+    await assert.rejects(fixture.runtime.runTurn({ prompt: "test", ...params }), (error) => error.code === code);
+    assert.ok(!fixture.child().messages.some((request) => request.method === "turn/start"));
+    await fixture.runtime.shutdown();
+  }
+}
+
+async function testTurnRegistrationAndCallbackFailures() {
+  const exited = makeRuntime((request, child) => {
+    child.respond(request, { turn: { id: "turn-1" } });
+    child.kill();
+  });
+  await assert.rejects(exited.runtime.runTurn({ prompt: "test" }), (error) => error.code === "AppServerExited");
+  assert.strictEqual(exited.runtime.activeTurns.size, 0);
+
+  const violation = makeRuntime((request, child) => {
+    child.notify("mcpServer/startupStatus/updated", { threadId: "thread-1", status: "starting" });
+    child.respond(request, { turn: { id: "turn-1" } });
+  });
+  await assert.rejects(violation.runtime.runTurn({ prompt: "test" }), (error) => error.code === "ExternalToolsAvailable");
+  assert.ok(violation.child().messages.some((message) => message.method === "turn/interrupt"));
+  assert.strictEqual(violation.runtime.activeTurns.size, 0);
+  await violation.runtime.shutdown();
+
+  for (const status of ["completed", "failed"]) {
+    const fixture = makeRuntime((request, child) => {
+      child.respond(request, { turn: { id: "turn-1" } });
+      setImmediate(() => {
+        child.notify("item/agentMessage/delta", { threadId: "thread-1", turnId: "turn-1", delta: "文" });
+        child.notify("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status } });
+      });
+    });
+    const events = [];
+    const turn = fixture.runtime.runTurn({ prompt: "test", onEvent(event) {
+      events.push(event.type);
+      throw new Error("view closed");
+    } });
+    if (status === "failed") await assert.rejects(turn, (error) => error.code === "TurnFailed");
+    else assert.strictEqual((await turn).text, "文");
+    assert.deepStrictEqual(events, ["started", "delta", status]);
+    assert.strictEqual(fixture.runtime.activeTurns.size, 0);
+    assert.strictEqual(fixture.runtime.getDiagnostics().eventCallbackFailed, true);
+    await fixture.runtime.shutdown();
+  }
 }
 
 async function testEarlyEventOrderingAndLifetime() {
@@ -176,5 +236,7 @@ async function testEarlyEventOrderingAndLifetime() {
   await testRpcStdinFailureAndStderrDrain();
   await testTurnOutputLimits();
   await testEarlyEventOrderingAndLifetime();
+  await testRestrictedThreadValidation();
+  await testTurnRegistrationAndCallbackFailures();
   console.log("Segment AI runtime limits tests passed.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
