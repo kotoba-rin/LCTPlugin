@@ -166,7 +166,7 @@ const run = async () => {
       if (sourcePath === originalPath) {
         context.analysisMode = "original";
         context.targetOriginal = context.alignedOriginals[0];
-        context.targetTranslation.markdown = "项目译文。\n\n> [!note] 注释\n> 原样保留。\n\n> [!tip] 建言\n> 建议内容。";
+        context.targetTranslation.markdown = "项目译文。\n\n> [!note] 注释\n> 原样保留。\n\n> [!tip] 笔记\n> 建议内容。";
         context.targetTranslation.sourcePath = translationPath;
         context.alignedTranslations = [context.targetTranslation];
         context.contextHash += "-original";
@@ -213,7 +213,7 @@ const run = async () => {
   assert.strictEqual(originalConversation.segmentKey, `${originalPath}::s8-01-0001`);
   assert.strictEqual(originalConversation.sourcePath, originalPath);
   assert.strictEqual(originalConversation.analysisMode, "original");
-  assert.ok(originalConversation.projectTranslations[0].markdown.includes("建言"));
+  assert.ok(originalConversation.projectTranslations[0].markdown.includes("笔记"));
   assert.strictEqual(modeCalls[0].researchEnabled, true);
   assert.strictEqual(modeCalls[1].researchEnabled, false);
   assert.ok(!Object.hasOwn(modeCalls[1], "skillInputs"));

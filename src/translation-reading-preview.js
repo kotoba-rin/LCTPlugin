@@ -117,7 +117,7 @@ function bindTranslationPreview(element, context, options = {}) {
   if (snapshot && !element.closest?.(EXCLUDED_TARGETS)) {
     element.classList?.add("lacan-translation-editable");
     element.setAttribute?.("data-lacan-inline-segment-id", snapshot.primaryId);
-    element.setAttribute?.("title", "双击编辑这一整段译文、注释和建言");
+    element.setAttribute?.("title", "双击编辑这一整段译文、注释和笔记");
   } else if (binding.cleanup) {
     reset();
   }

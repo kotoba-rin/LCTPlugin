@@ -1270,7 +1270,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   bindTranslationBlockEditing(bodyEl, sourcePath, segmentId) {
     if (!this.isTranslationLessonPath(sourcePath)) return;
     bodyEl.addClass("lacan-translation-editable");
-    bodyEl.setAttribute("title", "双击编辑整段中文译文、注释和建言");
+    bodyEl.setAttribute("title", "双击编辑整段中文译文、注释和笔记");
     bodyEl.addEventListener("dblclick", (event) => {
       const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
       if (target?.closest?.("a, button, input, textarea, select, .footnotes, .footnote-ref, .lacan-translation-inline-editor")) return;
@@ -2003,7 +2003,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         while (i < lines.length && /^\s*>/.test(lines[i])) quote.push(lines[i++]);
         // Match the site's annotation/commentary convention, keeping Markdown intact.
         const visible = quote.map((value) => value.replace(/^\s*>\s?/, "")).find((value) => value.trim()) || "";
-        const isAnnotation = !quote.some((value) => /<!--\s*建言\s*-->/.test(value))
+        const isAnnotation = !quote.some((value) => /<!--\s*笔记\s*-->/.test(value))
           && /^[【\[（(]*\s*注/.test(visible.trim());
         sections[isAnnotation ? "annotations" : "commentary"].push(...quote, "");
       } else {
@@ -2038,7 +2038,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       "### 法语原文", "", snapshot.original, "",
       "### 中文译文", "", snapshot.translation || "（暂无译文）", "",
       "### 当前段落注释", "", snapshot.annotations || "（无）", "",
-      "### 当前段落建言", "", snapshot.commentary || "（无）", "",
+      "### 当前段落笔记", "", snapshot.commentary || "（无）", "",
       "### 我的笔记", "", "",
     ].join("\n");
   }
@@ -4264,7 +4264,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
     containerEl.createEl("h3", { text: "AI 功能（本地 Agent）" });
     const descriptionEl = containerEl.createDiv("lacan-ai-settings-description setting-item-description");
     descriptionEl.createEl("p", {
-      text: "点击译文分段旁的“Ф”运行 AI 解读；点击原文分段旁的同一按钮，直接显示该 ID 的项目译文、完整注释与建言，并快速生成原文试译。",
+      text: "点击译文分段旁的“Ф”运行 AI 解读；点击原文分段旁的同一按钮，直接显示该 ID 的项目译文、完整注释与笔记，并快速生成原文试译。",
     });
     descriptionEl.createEl("p", {
       text: "译文解读使用下方提示词；原文解析使用专用翻译流程，先查看试译与项目版本，需要词义、双关或语境分析时可继续追问。两种功能分别保存会话。",

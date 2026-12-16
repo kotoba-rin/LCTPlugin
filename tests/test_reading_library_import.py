@@ -33,7 +33,7 @@ class ReadingLibraryImportTests(unittest.TestCase):
         self.run_git(self.source, "config", "user.email", "test@example.invalid")
         self.write("README.md", "# Published library\n")
         self.write("texts/s1/original/Leçon-01.md", "<!-- id: s1-01-0001 -->\nOriginal\n")
-        self.write("texts/s1/translation/Leçon-01.md", "<!-- id: s1-01-0001 -->\n译文\n\n> <!-- 建言 -->\n> main-only suggestion\n")
+        self.write("texts/s1/translation/Leçon-01.md", "<!-- id: s1-01-0001 -->\n译文\n\n> <!-- 笔记 -->\n> main-only suggestion\n")
         self.original_revision = self.commit()
         self.run_git(self.source, "checkout", "-qb", "reading")
         self.write("texts/s1/translation/Leçon-01.md", "<!-- id: s1-01-0001 -->\n译文\n\n> [注] 保留注释。\n")
@@ -49,7 +49,7 @@ class ReadingLibraryImportTests(unittest.TestCase):
             "repo=Path(sys.argv[sys.argv.index('--source-root')+1])\n"
             "revision=sys.argv[sys.argv.index('--revision')+1]\n"
             "data=subprocess.check_output(['git','-C',str(repo),'show',revision+':texts/s1/translation/Leçon-01.md'])\n"
-            "sys.exit(1 if '<!-- 建言 -->'.encode() in data else 0)\n",
+            "sys.exit(1 if '<!-- 笔记 -->'.encode() in data else 0)\n",
             encoding="utf-8",
         )
 
@@ -202,7 +202,7 @@ class ReadingLibraryImportTests(unittest.TestCase):
     def test_commentary_rejection_keeps_previous_release(self):
         self.publish()
         previous = self.latest_bytes()
-        self.write("texts/s1/translation/Leçon-01.md", "译文\n\n> <!-- 建言 -->\n> must not publish\n")
+        self.write("texts/s1/translation/Leçon-01.md", "译文\n\n> <!-- 笔记 -->\n> must not publish\n")
         self.commit()
         with self.assertRaisesRegex(ValueError, "validation failed"):
             self.publish()

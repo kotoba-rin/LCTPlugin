@@ -217,7 +217,7 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown) {
   const current = readTranslationSegment(source, snapshot.primaryId);
   if (current.markdown !== snapshot.markdown || current.markerText !== snapshot.markerText
       || current.ids.join(" ") !== snapshot.ids.join(" ")) {
-    throw editError("TranslationEditConflict", "译文、注释、建言或分段 ID 已发生变化。请保留当前编辑内容，重新加载后再保存。");
+    throw editError("TranslationEditConflict", "译文、注释、笔记或分段 ID 已发生变化。请保留当前编辑内容，重新加载后再保存。");
   }
   const replacement = String(replacementMarkdown ?? "").replace(/\r\n/g, "\n").trim();
   if (/<!--\s*(?:ids?\b|untranslated\b)/i.test(replacement)

@@ -659,7 +659,7 @@ class LacanInterpretationView extends ItemView {
     const sectionEl = parentEl.createEl("section", {
       cls: "lacan-ai-project-translations",
     });
-    sectionEl.createEl("h4", { text: "项目现有译文（含注释与建言）" });
+    sectionEl.createEl("h4", { text: "项目现有译文（含注释与笔记）" });
     const translations = conversation.projectTranslations || [];
     if (translations.length === 0) {
       sectionEl.createEl("p", { text: "此 ID 暂无对应的项目译文。" });

@@ -104,15 +104,15 @@ assert.strictEqual(locateTranslationPreviewTarget({ ...eventFor(first.body), but
 assert.strictEqual(locateTranslationPreviewTarget(eventFor(first.body), first.wrapper, {}, { sourcePath }), null);
 assert.strictEqual(locateTranslationPreviewTarget(eventFor(first.body), last.wrapper, context, { sourcePath }), null);
 
-const sourceWithCommentary = source.replace("> [注2] 译注。", "> [注2] 译注。\n>\n> <!-- 建言 -->\n> 已有建言。");
+const sourceWithCommentary = source.replace("> [注2] 译注。", "> [注2] 译注。\n>\n> <!-- 笔记 -->\n> 已有笔记。");
 const commentarySection = new Element("div", "markdown-preview-section");
 const commentaryWrapper = commentarySection.append(new Element("div", "el-blockquote"));
 const commentaryBody = commentaryWrapper.append(new Element("blockquote"));
-const commentaryLine = sourceWithCommentary.split("\n").indexOf("> 已有建言。");
+const commentaryLine = sourceWithCommentary.split("\n").indexOf("> 已有笔记。");
 const commentaryContext = { getSectionInfo: () => ({ text: sourceWithCommentary, lineStart: commentaryLine, lineEnd: commentaryLine }) };
 const commentary = locateTranslationPreviewTarget(eventFor(commentaryBody), commentaryWrapper, commentaryContext, { sourcePath });
 assert.strictEqual(commentary.segmentId, "s8-01-0002");
-assert.ok(commentary.snapshot.markdown.includes("> <!-- 建言 -->\n> 已有建言。"), "existing commentary and its marker must be editable with the grouped segment");
+assert.ok(commentary.snapshot.markdown.includes("> <!-- 笔记 -->\n> 已有笔记。"), "existing commentary and its marker must be editable with the grouped segment");
 assert.deepStrictEqual(commentary.renderedElements, [commentaryWrapper]);
 
 const noteWidget = groupedFirst.body.append(new Element("span", "lacan-segment-note-actions"));

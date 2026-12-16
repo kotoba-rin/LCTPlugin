@@ -7,7 +7,7 @@ const {
 const editableGroup = [
   "合并的**译文**，保留 $a+b$ 和 [^1]。", "", "第二自然段。", "",
   "> [注1] 注释内容。", "> 注释续行。", "",
-  "> <!-- 建言 -->", "> 独立的建言。",
+  "> <!-- 笔记 -->", "> 独立的笔记。",
 ].join("\n");
 const group = [
   "---", "translation_progress: 80", "---", "# 测试课", "",
@@ -28,14 +28,14 @@ assert.strictEqual(snapshot.startLine, 12);
 assert.strictEqual(snapshot.endLine, 20);
 assert.strictEqual(replaceTranslationSegment(group, snapshot, snapshot.markdown), group, "a no-op must preserve source byte for byte");
 
-const revised = "整段已修改，仍是 $a+b$ [^1]。\n\n重新编辑的另一自然段。\n\n> [注1] 修改后的注释。\n\n> <!-- 建言 -->\n> 修改后的建言。\n\n> [注2] 新增注释。";
+const revised = "整段已修改，仍是 $a+b$ [^1]。\n\n重新编辑的另一自然段。\n\n> [注1] 修改后的注释。\n\n> <!-- 笔记 -->\n> 修改后的笔记。\n\n> [注2] 新增注释。";
 const updated = replaceTranslationSegment(group, snapshot, revised);
 assert.strictEqual(updated, group.replace(editableGroup, revised), "main text, annotations and commentary are replaced together exactly once");
 assert.strictEqual((updated.match(/新增注释。/g) || []).length, 1);
 for (const unchanged of ["<!-- ids: s8-01-0002 s8-01-0003 -->", "[[notes/Leçon-01#s8-01-0002|阅读笔记]]", "[^1]: 文件脚注。\n    脚注续行。"]) {
   assert.ok(updated.includes(unchanged));
 }
-assert.ok(!updated.includes("独立的建言。"));
+assert.ok(!updated.includes("独立的笔记。"));
 assert.strictEqual(readTranslationSegment(updated, "s8-01-0002").markdown, revised);
 assert.strictEqual(readTranslationSegment(group, "s8-01-0004").markdown, "后一段。");
 
@@ -44,7 +44,7 @@ assert.strictEqual(replaceTranslationSegment(concurrentOtherParagraph, snapshot,
 for (const changed of [
   group.replace("第二自然段。", "有人修改正文。"),
   group.replace("注释内容。", "有人修改注释。"),
-  group.replace("独立的建言。", "有人修改建言。"),
+  group.replace("独立的笔记。", "有人修改笔记。"),
   group.replace("s8-01-0003 -->", "s8-01-0005 -->"),
 ]) {
   assert.throws(() => replaceTranslationSegment(changed, snapshot, revised), (error) => error.code === "TranslationEditConflict");
@@ -57,20 +57,20 @@ for (const insertion of ["新文\n<!-- id: s8-01-0009 -->", "<!-- ids: s8-01-001
 
 const plain = "<!-- id: s8-01-0001 -->\n\n原有正文。\n\n<!-- id: s8-01-0002 -->\n\n后一段。";
 const plainSnapshot = readTranslationSegment(plain, "s8-01-0001");
-const addedAnnotations = "原有正文。\n\n> [注] 新增注释，含 $a+b$。\n\n> <!-- 建言 -->\n> 新增建言。";
+const addedAnnotations = "原有正文。\n\n> [注] 新增注释，含 $a+b$。\n\n> <!-- 笔记 -->\n> 新增笔记。";
 const withAnnotations = replaceTranslationSegment(plain, plainSnapshot, addedAnnotations);
 assert.strictEqual(withAnnotations, plain.replace("原有正文。", addedAnnotations), "notes and commentary can be added to a plain paragraph");
 const annotatedSnapshot = readTranslationSegment(withAnnotations, "s8-01-0001");
 assert.strictEqual(annotatedSnapshot.markdown, addedAnnotations);
 const withoutAnnotations = replaceTranslationSegment(withAnnotations, annotatedSnapshot, "只保留正文。");
 assert.strictEqual(withoutAnnotations, plain.replace("原有正文。", "只保留正文。"), "deleting annotations removes them from the source rather than restoring them");
-assert.ok(!withoutAnnotations.includes("建言"));
+assert.ok(!withoutAnnotations.includes("笔记"));
 
-const notesOnlyContent = "> [注] 没有正文的注释。\n\n> <!-- 建言 -->\n> 没有正文的建言。";
+const notesOnlyContent = "> [注] 没有正文的注释。\n\n> <!-- 笔记 -->\n> 没有正文的笔记。";
 const notesOnly = `<!-- id: s8-01-0001 -->\n\n${notesOnlyContent}\n\n<!-- id: s8-01-0002 -->\n\n后段。`;
 const notesOnlySnapshot = readTranslationSegment(notesOnly, "s8-01-0001");
 assert.strictEqual(notesOnlySnapshot.markdown, notesOnlyContent, "annotations-only segments remain editable");
-const notesOnlyRevision = notesOnlyContent.replace("没有正文的注释。", "已修改注释。").replace("没有正文的建言。", "已修改建言。");
+const notesOnlyRevision = notesOnlyContent.replace("没有正文的注释。", "已修改注释。").replace("没有正文的笔记。", "已修改笔记。");
 assert.strictEqual(replaceTranslationSegment(notesOnly, notesOnlySnapshot, notesOnlyRevision), notesOnly.replace(notesOnlyContent, notesOnlyRevision));
 const deletedNotesOnly = replaceTranslationSegment(notesOnly, notesOnlySnapshot, "");
 assert.strictEqual(deletedNotesOnly, notesOnly.replace(notesOnlyContent, ""));
@@ -94,26 +94,26 @@ assert.strictEqual(windowsSnapshot.markdown, editableGroup);
 assert.strictEqual(replaceTranslationSegment(windows, windowsSnapshot, revised), windows.replace(editableGroup.replace(/\n/g, "\r\n"), revised.replace(/\n/g, "\r\n")), "CRLF and structural boundaries remain unchanged");
 assert.strictEqual(replaceTranslationSegment(windows, windowsSnapshot, windowsSnapshot.markdown), windows);
 
-const interleavedContent = "第一部分。\n\n> [注] 第一条。\n\n第二部分。\n\n> <!-- 建言 -->\n> 第二条。\n\n第三部分。";
+const interleavedContent = "第一部分。\n\n> [注] 第一条。\n\n第二部分。\n\n> <!-- 笔记 -->\n> 第二条。\n\n第三部分。";
 const interleaved = `<!-- id: s8-01-0001 -->\n\n${interleavedContent}\n\n<!-- id: s8-01-0002 -->\n\n下一段。`;
 const interleavedSnapshot = readTranslationSegment(interleaved, "s8-01-0001");
 assert.strictEqual(interleavedSnapshot.markdown, interleavedContent);
-const interleavedRevision = interleavedContent.replace("第一条。", "第一条改写。").replace("第二部分。", "修改的第二部分。").replace("> <!-- 建言 -->\n> 第二条。\n\n", "");
+const interleavedRevision = interleavedContent.replace("第一条。", "第一条改写。").replace("第二部分。", "修改的第二部分。").replace("> <!-- 笔记 -->\n> 第二条。\n\n", "");
 assert.strictEqual(replaceTranslationSegment(interleaved, interleavedSnapshot, interleavedRevision), interleaved.replace(interleavedContent, interleavedRevision));
 const wholesale = replaceTranslationSegment(interleaved, interleavedSnapshot, "全部重写。");
 assert.strictEqual(wholesale, interleaved.replace(interleavedContent, "全部重写。"), "old notes and commentary are not reinserted after replacing the full content");
 
-const helperGap = "<!-- id: s8-01-0001 -->\n<!-- ids: s8-01-0001 s8-01-0002 -->\n\n第一部分。\n\n> [注] 首段注释。\n\n[[notes/Leçon-01|阅读笔记]]\n\n第二部分。\n\n> <!-- 建言 -->\n> 尾段建言。\n\n<!-- id: s8-01-0003 -->\n\n后段。";
+const helperGap = "<!-- id: s8-01-0001 -->\n<!-- ids: s8-01-0001 s8-01-0002 -->\n\n第一部分。\n\n> [注] 首段注释。\n\n[[notes/Leçon-01|阅读笔记]]\n\n第二部分。\n\n> <!-- 笔记 -->\n> 尾段笔记。\n\n<!-- id: s8-01-0003 -->\n\n后段。";
 const helperSnapshot = readTranslationSegment(helperGap, "s8-01-0002");
 assert.strictEqual(helperSnapshot.bodyRanges.length, 2, "only a structural helper splits the editable source ranges");
 assert.ok(helperSnapshot.markdown.includes("首段注释。"));
-assert.ok(helperSnapshot.markdown.includes("尾段建言。"));
+assert.ok(helperSnapshot.markdown.includes("尾段笔记。"));
 assert.ok(!helperSnapshot.markdown.includes("阅读笔记"));
-const helperRevised = helperSnapshot.markdown.replace("首段注释。", "改写首段注释。").replace("尾段建言。", "改写尾段建言。");
-assert.strictEqual(replaceTranslationSegment(helperGap, helperSnapshot, helperRevised), helperGap.replace("首段注释。", "改写首段注释。").replace("尾段建言。", "改写尾段建言。"));
+const helperRevised = helperSnapshot.markdown.replace("首段注释。", "改写首段注释。").replace("尾段笔记。", "改写尾段笔记。");
+assert.strictEqual(replaceTranslationSegment(helperGap, helperSnapshot, helperRevised), helperGap.replace("首段注释。", "改写首段注释。").replace("尾段笔记。", "改写尾段笔记。"));
 assert.strictEqual(replaceTranslationSegment(helperGap, helperSnapshot, helperSnapshot.markdown), helperGap);
 
-const comments = "<!-- id: s8-01-0001 -->\n\n正文。\n\n<!-- 说明 -->\n\n> <!-- 建言 -->\n> 可修改内容。";
+const comments = "<!-- id: s8-01-0001 -->\n\n正文。\n\n<!-- 说明 -->\n\n> <!-- 笔记 -->\n> 可修改内容。";
 const commentSnapshot = readTranslationSegment(comments, "s8-01-0001");
 assert.ok(commentSnapshot.markdown.includes("<!-- 说明 -->"));
 const commentRevision = commentSnapshot.markdown.replace("说明", "修改说明").replace("可修改内容", "已修改内容");
@@ -122,7 +122,7 @@ assert.strictEqual(replaceTranslationSegment(comments, commentSnapshot, commentR
 const untranslated = "<!-- id: s8-01-0001 -->\n\n<!-- untranslated -->\n\n<!-- id: s8-01-0002 -->\n\n后段。";
 const emptySnapshot = readTranslationSegment(untranslated, "s8-01-0001");
 assert.strictEqual(emptySnapshot.markdown, "");
-const newTranslation = "新增译文。\n\n> [注] 翻译时添加的注释。\n\n> <!-- 建言 -->\n> 翻译时添加的建言。";
+const newTranslation = "新增译文。\n\n> [注] 翻译时添加的注释。\n\n> <!-- 笔记 -->\n> 翻译时添加的笔记。";
 const filled = replaceTranslationSegment(untranslated, emptySnapshot, newTranslation);
 assert.strictEqual(filled, untranslated.replace("<!-- untranslated -->", newTranslation));
 assert.ok(!filled.includes("<!-- untranslated -->"));

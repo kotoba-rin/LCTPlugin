@@ -121,7 +121,7 @@ async function run() {
   assert.strictEqual(again.skippedFiles.length, 2);
   assert.strictEqual(storage.text(`${stateDir}/state.json`), baselineBeforeSkip, "repeated skips never bless local edits as a new baseline");
 
-  for (const modified of ["one\nmy translation\nthree\n", defaults[translation] + "\n> [注] my private note\n", defaults[translation] + "\n> <!-- 建言 -->\n> my commentary\n", defaults[translation] + " ", "one\ntwo\nremote three\n"]) {
+  for (const modified of ["one\nmy translation\nthree\n", defaults[translation] + "\n> [注] my private note\n", defaults[translation] + "\n> <!-- 笔记 -->\n> my commentary\n", defaults[translation] + " ", "one\ntwo\nremote three\n"]) {
     const edited = new Storage();
     await create(edited, remote).syncLesson(original);
     const previous = edited.text(`${stateDir}/state.json`);

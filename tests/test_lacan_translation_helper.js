@@ -631,6 +631,13 @@ try {
   assert.strictEqual(decorations.length, 1);
   assert.strictEqual(decorations[0].from, lines[0].to);
 
+  const markedNote = "> 注：这里是笔记。<!-- 笔记 -->";
+  assert.deepStrictEqual(plugin.splitReadingNoteTranslation("> [注] 段后注释。\n\n" + markedNote), {
+    translation: "",
+    annotations: "> [注] 段后注释。",
+    commentary: markedNote,
+  });
+
   // Exercise the complete note workflow with an in-memory Vault, including concurrent clicks.
   const noteOpeningSourcePath = "texts/s8-le-transfert/translation/Leçon-01.md";
   const originalPath = noteOpeningSourcePath.replace("/translation/", "/original/");
@@ -640,10 +647,10 @@ try {
     [noteOpeningSourcePath, [
       "<!-- id: s8-01-0001 -->", "", "第一段。", "",
       "> [注1] 第一条注释。", "> 注释续行。", "",
-      "> <!-- 建言 -->", "> 第一条建言。", "",
+      "> <!-- 笔记 -->", "> 第一条笔记。", "",
       "[[notes/s8-01-0001|阅读笔记]]", "",
       "<!-- id: s8-01-0002 -->", "<!-- ids: s8-01-0002 s8-01-0003 -->", "",
-      "第二、三段合并译文。", "", "> 未标记的建言。", "",
+      "第二、三段合并译文。", "", "> 未标记的笔记。", "",
       "<!-- id: s8-01-0004 -->", "", "缺少对应法文。",
     ].join("\n")],
     [originalPath, "<!-- id: s8-01-0001 -->\nBonjour.\n<!-- id: s8-01-0002 -->\nDeux.\n<!-- id: s8-01-0003 -->\nTrois."],
@@ -688,7 +695,7 @@ try {
   assert.ok(firstNote.includes("### 法语原文\n\nBonjour."));
   assert.ok(firstNote.includes("### 中文译文\n\n第一段。"));
   assert.ok(firstNote.includes("### 当前段落注释\n\n> [注1] 第一条注释。\n> 注释续行。"));
-  assert.ok(firstNote.includes("### 当前段落建言\n\n> <!-- 建言 -->\n> 第一条建言。"));
+  assert.ok(firstNote.includes("### 当前段落笔记\n\n> <!-- 笔记 -->\n> 第一条笔记。"));
   assert.ok(!firstNote.includes("[[notes/"), "source helper links must not enter the snapshot");
   noteTexts.set(chapterPath, firstNote.replace("Bonjour.", "用户编辑过的法文") + "\n手写分析。\n");
   const editedNote = noteTexts.get(chapterPath);
@@ -702,7 +709,7 @@ try {
   const completeNote = noteTexts.get(chapterPath);
   assert.strictEqual((completeNote.match(/第二、三段合并译文。/g) || []).length, 1);
   assert.ok(completeNote.includes("Deux.\n\nTrois."));
-  assert.ok(completeNote.includes("> 未标记的建言。"));
+  assert.ok(completeNote.includes("> 未标记的笔记。"));
   assert.ok(completeNote.includes("手写分析。"));
   assert.ok(completeNote.includes("用户编辑过的法文"));
   assert.ok(completeNote.includes("  - s8-01-0003"));

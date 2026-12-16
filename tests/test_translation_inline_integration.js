@@ -66,8 +66,8 @@ class Element {
 const translationPath = "texts/s8-le-transfert/translation/Leçon-01.md";
 const originalPath = translationPath.replace("/translation/", "/original/");
 const otherTranslationPath = "texts/s8-le-transfert/translation/Leçon-02.md";
-const oldBody = "第一段**中文**[^1]。\n\n同一组里的下一自然段。\n\n> [注] 保留原注内容。\n\n> <!-- 建言 -->\n> 原有建言内容。";
-const newBody = "修改后的**完整中文译文**[^1]。\n\n编辑覆盖整组 IDs 的全部正文。\n\n> [注] 修改后的注释。\n\n> <!-- 建言 -->\n> 修改后的建言。";
+const oldBody = "第一段**中文**[^1]。\n\n同一组里的下一自然段。\n\n> [注] 保留原注内容。\n\n> <!-- 笔记 -->\n> 原有笔记内容。";
+const newBody = "修改后的**完整中文译文**[^1]。\n\n编辑覆盖整组 IDs 的全部正文。\n\n> [注] 修改后的注释。\n\n> <!-- 笔记 -->\n> 修改后的笔记。";
 const source = [
   "---", "title: 保留课文元数据", "---", "", "# 译文标题", "",
   "<!-- id: s8-01-0001 -->", "<!-- ids: s8-01-0001 s8-01-0002 -->", "", oldBody, "",
@@ -210,13 +210,13 @@ async function run() {
   const savedSnapshot = await basic.editor.readSegment(translationPath, "s8-01-0002");
   assert.strictEqual(savedSnapshot.markdown, newBody, "body, annotation and commentary all belong to the same editable group");
   assert.strictEqual((basic.texts.get(translationPath).match(/修改后的注释。/g) || []).length, 1);
-  assert.strictEqual((basic.texts.get(translationPath).match(/修改后的建言。/g) || []).length, 1, "saving commentary must not duplicate its protected original");
-  const bodyWithoutNotes = "删除注释和建言后保留的整组正文[^1]。";
+  assert.strictEqual((basic.texts.get(translationPath).match(/修改后的笔记。/g) || []).length, 1, "saving commentary must not duplicate its protected original");
+  const bodyWithoutNotes = "删除注释和笔记后保留的整组正文[^1]。";
   await basic.editor.saveSegment(savedSnapshot, bodyWithoutNotes);
   assert.strictEqual(basic.texts.get(translationPath), source.replace(oldBody, bodyWithoutNotes), "deleting annotations and commentary removes them from the file once");
   const addToPlain = setup();
   const plainSnapshot = await addToPlain.editor.readSegment(translationPath, "s8-01-0003");
-  const addedNotes = "其他分段原有译文。\n\n> [注] 新增注释。\n\n> <!-- 建言 -->\n> 新增建言。";
+  const addedNotes = "其他分段原有译文。\n\n> [注] 新增注释。\n\n> <!-- 笔记 -->\n> 新增笔记。";
   await addToPlain.editor.saveSegment(plainSnapshot, addedNotes);
   assert.strictEqual(addToPlain.texts.get(translationPath), source.replace("其他分段原有译文。", addedNotes), "a plain segment accepts new annotations and commentary without touching the grouped neighbor or footnotes");
   const addedSnapshot = await addToPlain.editor.readSegment(translationPath, "s8-01-0003");

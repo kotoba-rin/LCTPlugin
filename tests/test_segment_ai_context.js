@@ -334,8 +334,8 @@ const runResolverTest = async () => {
     "",
     "> [注1] 项目中的段下注释。",
     "",
-    "> <!-- 建言 -->",
-    "> 保留项目建言的完整内容。",
+    "> <!-- 笔记 -->",
+    "> 保留项目笔记的完整内容。",
     "",
     "[[notes/explicit|阅读笔记]]",
     "",
@@ -364,8 +364,8 @@ const runResolverTest = async () => {
   const projectMarkdown = annotatedContext.alignedTranslations[0].markdown;
   assert.ok(projectMarkdown.startsWith("现有译文。[^detail]"));
   assert.match(projectMarkdown, /\[注1\] 项目中的段下注释/);
-  assert.match(projectMarkdown, /<!-- 建言 -->/);
-  assert.match(projectMarkdown, /保留项目建言的完整内容/);
+  assert.match(projectMarkdown, /<!-- 笔记 -->/);
+  assert.match(projectMarkdown, /保留项目笔记的完整内容/);
   assert.match(projectMarkdown, /\[\[notes\/explicit\|阅读笔记\]\]/);
   assert.match(projectMarkdown, /\[\^detail\]: 文件末尾的脚注定义/);
   assert.match(projectMarkdown, /脚注的第二段/);

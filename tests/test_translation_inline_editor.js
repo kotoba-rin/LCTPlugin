@@ -105,14 +105,14 @@ async function run() {
   const existingAnnotation = fullContent.hostEl.appendChild(fullContent.doc.createElement("blockquote"));
   existingAnnotation.textContent = "[注] 原有注释";
   const existingCommentary = fullContent.hostEl.appendChild(fullContent.doc.createElement("blockquote"));
-  existingCommentary.textContent = "原有建言";
-  fullContent.snapshot.markdown += "\n\n> [注] 原有注释\n\n> <!-- 建言 -->\n> 原有建言";
+  existingCommentary.textContent = "原有笔记";
+  fullContent.snapshot.markdown += "\n\n> [注] 原有注释\n\n> <!-- 笔记 -->\n> 原有笔记";
   await fullContent.controller.open({ ...fullContent.target, renderedEls: [fullContent.original, existingAnnotation, existingCommentary] });
   const fullInput = fullContent.hostEl.find("lacan-translation-inline-input");
   assert.strictEqual(fullInput.value, fullContent.snapshot.markdown, "the editor loads the complete body, annotation and commentary Markdown unchanged");
   assert.strictEqual(existingAnnotation.style.display, "none");
   assert.strictEqual(existingCommentary.style.display, "none", "rendered notes are replaced by the same inline editor as the prose");
-  const replacementContent = "修改正文。\n\n> [注] 新的注释\n\n> <!-- 建言 -->\n> 新的建言";
+  const replacementContent = "修改正文。\n\n> [注] 新的注释\n\n> <!-- 笔记 -->\n> 新的笔记";
   fullInput.value = replacementContent;
   fullContent.hostEl.find("lacan-translation-inline-save").dispatch("click");
   await flush();
