@@ -1303,10 +1303,20 @@ module.exports = class LacanTranslationHelper extends Plugin {
       return 0;
     }
     const path = normalizePath(sourcePath || "");
-    const markers = this.extractSegmentMarkers(sectionInfo?.text || "");
-    if (markers.length === 0) {
+    const allMarkers = this.extractSegmentMarkers(sectionInfo?.text || "");
+    if (allMarkers.length === 0) {
       return this.renderCommentAnchoredSegmentAiActions(containerEl, path);
     }
+
+    // Obsidian supplies the full source and an inclusive, zero-based section range.
+    // Only the section containing the first body line owns the button, even for images.
+    const { lineStart, lineEnd } = sectionInfo;
+    const hasRange = Number.isInteger(lineStart) && Number.isInteger(lineEnd)
+      && lineStart >= 0 && lineEnd >= lineStart;
+    const markers = hasRange ? allMarkers.filter((marker) => (
+      marker.targetLine >= lineStart && marker.targetLine <= lineEnd && marker.snippet
+    )) : allMarkers;
+    if (!markers.length) return 0;
 
     const existingIds = new Set(
       Array.from(containerEl.querySelectorAll?.(
@@ -1327,7 +1337,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     let inserted = 0;
     const usedAnchors = new Set();
     const anchorIndex = this.buildRenderedAnchorIndex(containerEl);
-    const lineOffset = this.sectionLineOffset(sectionInfo);
+    const lineOffset = hasRange ? 0 : this.sectionLineOffset(sectionInfo);
     for (const marker of uniqueMarkers) {
       if (existingIds.has(marker.id)) {
         inserted += 1;
@@ -1336,6 +1346,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       const adjustedMarker = {
         ...marker,
         line: marker.line + lineOffset,
+        targetLine: marker.targetLine + lineOffset,
         nextLine: marker.nextLine === null ? null : marker.nextLine + lineOffset,
       };
       const anchorEl = this.findRenderedSegmentAnchor(
@@ -2674,6 +2685,13 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   findRenderedSegmentAnchor(containerEl, marker, usedAnchors, anchorIndex = null) {
+    // Navigation runs after rendering, when image-only sections already have IDs.
+    if (!anchorIndex) {
+      const exact = containerEl.querySelector?.(
+        `[data-lacan-inline-segment-id="${marker.id}"], .lacan-segment-ai-control[data-segment-id="${marker.id}"]`
+      );
+      if (exact && !usedAnchors.has(exact)) return exact;
+    }
     const { lineAnchors, blockAnchors } = anchorIndex || this.buildRenderedAnchorIndex(containerEl);
 
     const byLine = this.findLineAnchorForMarker(marker, usedAnchors, anchorIndex || { lineAnchors, lineCursor: 0 });
@@ -2687,7 +2705,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
     return (
       blockAnchors.find((item) => {
-        if (usedAnchors.has(item.element)) {
+        if (!item.normalizedText || usedAnchors.has(item.element)) {
           return false;
         }
         return (

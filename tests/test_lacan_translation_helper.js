@@ -850,6 +850,81 @@ try {
     assert.ok(originalPreviewControls[0].children[0].title.includes("原文解析"));
     assert.strictEqual(originalPreviewControls[0].children[0].textContent, "【s8-06-0058】 Ф");
 
+    // Obsidian passes the whole lesson as text, but renders one section at a time.
+    const lessonPath = "texts/s14-la-logique-du-fantasme/translation/Leçon-16.md";
+    const lessonText = [
+      "<!-- id: s14-16-0001 -->",
+      "<!-- ids: s14-16-0001 s14-16-0002 -->",
+      "同一句话。",
+      "",
+      "<!-- id: s14-16-0109 -->",
+      "",
+      "![[texts/s14-la-logique-du-fantasme/original/assets/image85.jpeg|189]]  ",
+      "",
+      "> [注] 图板书中译：",
+      "",
+      "<!-- id: s14-16-0110 -->",
+      "同一句话。",
+      "",
+      "后续内容。",
+    ].join("\n");
+    const renderSection = (line, textContent, text = lessonText, sourcePath = lessonPath) => {
+      const controls = [];
+      const section = {
+        prepend(control) { controls.unshift(control); },
+        insertBefore(control) { controls.push(control); },
+        querySelectorAll(selector) {
+          if (selector === "[data-line]") return [];
+          if (selector.startsWith(".lacan-segment-ai-control")) return controls;
+          return [{ textContent, parentNode: section }];
+        },
+      };
+      plugin.renderSegmentAiPreviewActions(section, sourcePath, { text, lineStart: line, lineEnd: line });
+      return controls.map((control) => control.children[0]);
+    };
+    const imageButtons = renderSection(6, "  ");
+    assert.deepStrictEqual(imageButtons.map((button) => button.textContent), ["【s14-16-0109】 Ф"]);
+    const imageCalls = [];
+    plugin.interpretSegment = (...args) => imageCalls.push(args);
+    try {
+      imageButtons[0].listeners.click({ preventDefault() {}, stopPropagation() {} });
+      assert.deepStrictEqual(imageCalls, [[lessonPath, "s14-16-0109"]]);
+    } finally {
+      plugin.interpretSegment = savedInterpretSegment;
+    }
+    assert.strictEqual(renderSection(11, "同一句话。")[0].textContent, "【s14-16-0110】 Ф");
+    assert.deepStrictEqual(renderSection(4, ""), [], "the marker itself is hidden");
+    assert.deepStrictEqual(renderSection(8, "[注] 图板书中译："), []);
+    assert.deepStrictEqual(renderSection(13, "后续内容。"), []);
+    assert.deepStrictEqual(renderSection(3, "", "<!-- id: s14-16-0109 -->\n正文\n\n![[extra.jpeg]]"), [],
+      "a single-segment lesson still gets only one button");
+    assert.deepStrictEqual(renderSection(0, "", "<!-- id: s14-16-0109 -->\n<!-- untranslated -->"), []);
+    const originalTextWithImage = '<!-- id: s14-16-0108 -->\nTexte\n<!-- id: s14-16-0109 -->\n<img src="assets/image85.jpeg" />';
+    assert.strictEqual(renderSection(3, "", originalTextWithImage, lessonPath.replace("/translation/", "/original/"))[0].title,
+      "原文解析 · s14-16-0109");
+    assert.strictEqual(plugin.findRenderedSegmentAnchor({
+      querySelectorAll: (selector) => selector === "[data-line]" ? [] : [{ textContent: "  " }],
+    }, firstMarker, new Set()), null, "an empty image paragraph must not match arbitrary text");
+    const imageMarker = plugin.extractSegmentMarkers(lessonText)[1];
+    const imageSection = createFakeElement("div");
+    assert.strictEqual(plugin.findRenderedSegmentAnchor({
+      querySelector: (selector) => selector.includes('[data-lacan-inline-segment-id="s14-16-0109"]') ? imageSection : null,
+      querySelectorAll: () => [],
+    }, imageMarker, new Set()), imageSection, "navigation can still locate a textless image by ID");
+
+    const byLine = [];
+    const rangeSection = {
+      querySelectorAll(selector) {
+        if (selector !== "[data-line]") return [];
+        return [6, 11].map((line) => ({
+          getAttribute: () => String(line),
+          parentNode: { insertBefore: (control) => byLine.push([line, control.dataset.segmentId]) },
+        }));
+      },
+    };
+    plugin.renderSegmentAiPreviewActions(rangeSection, lessonPath, { text: lessonText, lineStart: 6, lineEnd: 11 });
+    assert.deepStrictEqual(byLine, [[6, "s14-16-0109"], [11, "s14-16-0110"]]);
+
     const bilingualSourcePath = "texts/s7-l-ethique-de-la-psychanalyse/original/Leçon-01.md";
     const bilingualViewStates = [];
     const bilingualLeaf = {
