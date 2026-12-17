@@ -13836,29 +13836,6 @@ module.exports = class LacanTranslationHelper extends Plugin {
       this.getKnowledgeLibrary().decorateLinks(element, context.sourcePath || "");
     });
     this.registerMarkdownPostProcessor((element, context) => {
-      const sourcePath = normalizePath(context.sourcePath || "");
-      if (!this.isTranslationLessonPath(sourcePath) || element.closest?.(".cm-editor, .markdown-source-view, .lacan-bilingual-content, .lacan-segment-preview")) return;
-      const cleanup = bindTranslationPreview(element, context, {
-        sourcePath,
-        openEditor: ({ segmentId, renderedElements, element: anchorEl }) => this.openTranslationInlineEditor({
-          sourcePath,
-          segmentId,
-          hostEl: renderedElements?.[0]?.parentElement || anchorEl?.parentElement || element,
-          renderedEls: renderedElements
-        })
-      });
-      if (!cleanup) return;
-      this.translationPreviewCleanups.add(cleanup);
-      if (Obsidian.MarkdownRenderChild && context.addChild) {
-        const child = new Obsidian.MarkdownRenderChild(element);
-        child.onunload = () => {
-          cleanup();
-          this.translationPreviewCleanups.delete(cleanup);
-        };
-        context.addChild(child);
-      }
-    });
-    this.registerMarkdownPostProcessor((element, context) => {
       const path = normalizePath(context.sourcePath || "");
       if (!this.isReadingNotePath(path) || element.closest?.(".cm-editor, .markdown-source-view")) {
         return;
@@ -13872,17 +13849,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       }
       this.decorateRenderedReadingNoteLinks(element, path);
     });
-    this.registerMarkdownPostProcessor((element, context) => {
-      const path = normalizePath(context.sourcePath || "");
-      if (!this.settings.segmentAiEnabled || !this.isSegmentAiLessonPath(path) || element.closest?.(".cm-editor, .markdown-source-view") || element.closest?.(".lacan-bilingual-content")) {
-        return;
-      }
-      this.renderSegmentAiPreviewActions(
-        element,
-        path,
-        context.getSectionInfo?.(element)
-      );
-    });
+    this.registerMarkdownPostProcessor((element, context) => this.processLessonPreview(element, context));
     this.registerEvent(
       this.app.vault.on("create", (file) => {
         this.handleCreatedFile(file);
@@ -14658,6 +14625,41 @@ module.exports = class LacanTranslationHelper extends Plugin {
   isInsideCommentaryBlockquote(node) {
     const element = typeof node?.closest === "function" ? node : node?.parentElement || node?.parentNode;
     return Boolean(element?.closest?.("blockquote"));
+  }
+  async processLessonPreview(element, context) {
+    const sourcePath = normalizePath(context.sourcePath || "");
+    if (!this.isSegmentAiLessonPath(sourcePath) || element.closest?.(".cm-editor, .markdown-source-view, .lacan-bilingual-content")) return;
+    const editable = this.isTranslationLessonPath(sourcePath) && !element.closest?.(".lacan-segment-preview");
+    if (!editable && !this.settings.segmentAiEnabled) return;
+    let info = context.getSectionInfo?.(element);
+    for (let frame = 0; info?.text === "" && frame < 3; frame += 1) {
+      await this.nextAnimationFrame();
+      if (!this.translationInlineEditor || normalizePath(context.sourcePath || "") !== sourcePath) return;
+      const current = context.getSectionInfo(element);
+      if (!current || current.lineStart !== info.lineStart || current.lineEnd !== info.lineEnd) return;
+      info = current;
+    }
+    if (this.settings.segmentAiEnabled) this.renderSegmentAiPreviewActions(element, sourcePath, info);
+    if (!editable) return;
+    const cleanup = bindTranslationPreview(element, context, {
+      sourcePath,
+      openEditor: ({ segmentId, renderedElements, element: anchorEl }) => this.openTranslationInlineEditor({
+        sourcePath,
+        segmentId,
+        hostEl: renderedElements?.[0]?.parentElement || anchorEl?.parentElement || element,
+        renderedEls: renderedElements
+      })
+    });
+    if (!cleanup) return;
+    this.translationPreviewCleanups.add(cleanup);
+    if (Obsidian.MarkdownRenderChild && context.addChild) {
+      const child = new Obsidian.MarkdownRenderChild(element);
+      child.onunload = () => {
+        cleanup();
+        this.translationPreviewCleanups.delete(cleanup);
+      };
+      context.addChild(child);
+    }
   }
   renderSegmentAiPreviewActions(containerEl, sourcePath, sectionInfo = null) {
     if (!this.settings.segmentAiEnabled || !containerEl || this.isInsideCommentaryBlockquote(containerEl)) {

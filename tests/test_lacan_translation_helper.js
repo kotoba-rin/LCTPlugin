@@ -925,6 +925,32 @@ try {
     plugin.renderSegmentAiPreviewActions(rangeSection, lessonPath, { text: lessonText, lineStart: 6, lineEnd: 11 });
     assert.deepStrictEqual(byLine, [[6, "s14-16-0109"], [11, "s14-16-0110"]]);
 
+    // During a forced redraw Obsidian exposes the line range before the source text.
+    const redrawing = Object.create(PluginClass.prototype);
+    redrawing.settings = { segmentAiEnabled: true };
+    redrawing.initializeTranslationInlineEditing();
+    let frame = 0;
+    redrawing.nextAnimationFrame = async () => { frame += 1; };
+    const firstSection = createFakeElement("div");
+    firstSection.prepend = (control) => firstSection.children.unshift(control);
+    firstSection.setAttribute = (name, value) => { firstSection[name] = value; };
+    await redrawing.processLessonPreview(firstSection, {
+      sourcePath: lessonPath,
+      getSectionInfo: () => ({ lineStart: 2, lineEnd: 2, text: frame ? lessonText : "" }),
+    });
+    assert.deepStrictEqual(firstSection.children.map((control) => control.dataset.segmentId), ["s14-16-0001"]);
+    assert.strictEqual(firstSection["data-lacan-inline-segment-id"], "s14-16-0001");
+    frame = 0;
+    const recycled = createFakeElement("div");
+    recycled.prepend = () => assert.fail("a recycled block cannot receive a pending action");
+    await redrawing.processLessonPreview(recycled, {
+      sourcePath: lessonPath,
+      getSectionInfo: () => frame
+        ? { lineStart: 6, lineEnd: 6, text: lessonText }
+        : { lineStart: 2, lineEnd: 2, text: "" },
+    });
+    assert.ok(!recycled.listeners.dblclick, "a recycled block cannot receive a pending editor");
+
     const bilingualSourcePath = "texts/s7-l-ethique-de-la-psychanalyse/original/Leçon-01.md";
     const bilingualViewStates = [];
     const bilingualLeaf = {
