@@ -1,8 +1,11 @@
 const { SegmentParser } = require("../segment-ai/segment-parser");
 
-const parser = new SegmentParser();
+const defaultParser = new SegmentParser();
 const FOOTNOTE_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\r?\n(?:[ \t]*\r?\n)*(?: {2,}|\t)[^\n]*)*/gm;
 const NOTE_LINK_RE = /^[ \t]*(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/im;
+// Book chapters store anchors and page references on their own lines.
+// Inline anchors in headings and comments inside notes remain part of the body.
+const TEXT_METADATA_RE = /^[ \t]*(?:<a[ \t]+id[ \t]*=[ \t]*(["'])[^"'\r\n]+\1[ \t]*>[ \t]*<\/a>|<!--[ \t]*source-(?:pdf-)?pages?[ \t]*:[^>\r\n]*-->)[ \t]*$/gim;
 // Consume entire footnotes and navigation links before looking for placeholders inside them.
 const PROTECTED_RE = new RegExp([FOOTNOTE_RE.source, NOTE_LINK_RE.source, /<!--\s*untranslated\s*-->/.source].join("|"), "gim");
 const SEPARATOR_RE = /^(?:[ \t]*)(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
@@ -13,7 +16,7 @@ function editError(code, message) {
   return error;
 }
 
-function indexTranslationSource(text) {
+function indexTranslationSource(text, parser = defaultParser) {
   const source = String(text || "");
   const comments = parser.parseComments(source);
   const markers = [];
@@ -56,7 +59,7 @@ function indexTranslationSource(text) {
       if (marker === undefined) throw editError("TranslationSegmentMissing", `找不到译文分段：${id}`);
       const conflict = marker ? marker.ids.find((alias) => byId.get(alias) !== marker) : id;
       if (conflict) throw editError("TranslationSegmentConflict", `分段 ID ${conflict} 对应多个段落，无法安全编辑。`);
-      return segmentSnapshot(source, marker, id);
+      return segmentSnapshot(source, marker, id, parser);
     },
   };
 }
@@ -75,10 +78,12 @@ function replacePlaceholders(markdown, replacement) {
   return markdown.replace(PROTECTED_RE, (match) => match.startsWith("<!--") ? replacement() : match);
 }
 
-function protectedRanges(markdown) {
+function protectedRanges(markdown, allowTextIds) {
   const ranges = [];
-  for (const match of markdown.matchAll(PROTECTED_RE)) {
-    ranges.push({ start: match.index, end: match.index + match[0].length });
+  for (const pattern of allowTextIds ? [PROTECTED_RE, TEXT_METADATA_RE] : [PROTECTED_RE]) {
+    for (const match of markdown.matchAll(pattern)) {
+      ranges.push({ start: match.index, end: match.index + match[0].length });
+    }
   }
   let merged = mergeRanges(ranges);
   const withoutProtected = (start, end) => {
@@ -111,15 +116,15 @@ function protectedRanges(markdown) {
   return mergeRanges(ranges);
 }
 
-function readTranslationSegment(text, requestedId) {
+function readTranslationSegment(text, requestedId, parser = defaultParser) {
   // Editors and atomic saves always read the latest file, independently of the preview cache.
-  return indexTranslationSource(text).readSegment(requestedId);
+  return indexTranslationSource(text, parser).readSegment(requestedId);
 }
 
-function segmentSnapshot(source, marker, normalizedId) {
+function segmentSnapshot(source, marker, normalizedId, parser) {
   const { contentEnd, contentLine } = marker;
   const content = source.slice(marker.end, contentEnd);
-  const ranges = protectedRanges(content);
+  const ranges = protectedRanges(content, parser.allowTextIds);
   const bodyRanges = [];
   const addBody = (start, end) => {
     const raw = content.slice(start, end);
@@ -209,17 +214,20 @@ function mappedGap(original, replacement, oldStart, pairs) {
   return { start, end };
 }
 
-function replaceTranslationSegment(text, snapshot, replacementMarkdown) {
+function replaceTranslationSegment(text, snapshot, replacementMarkdown, parser = defaultParser) {
   const source = String(text || "");
   if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.ids.length) {
     throw editError("InvalidTranslationSnapshot", "缺少译文编辑的原始段落。请重新打开编辑。");
   }
-  const current = readTranslationSegment(source, snapshot.primaryId);
+  const current = readTranslationSegment(source, snapshot.primaryId, parser);
   if (current.markdown !== snapshot.markdown || current.markerText !== snapshot.markerText
       || current.ids.join(" ") !== snapshot.ids.join(" ")) {
     throw editError("TranslationEditConflict", "译文、注释、建言或分段 ID 已发生变化。请保留当前编辑内容，重新加载后再保存。");
   }
   const replacement = String(replacementMarkdown ?? "").replace(/\r\n/g, "\n").trim();
+  if (parser.allowTextIds && replacement.search(TEXT_METADATA_RE) !== -1) {
+    throw editError("InvalidTranslationEdit", "请勿在段落内容中加入独立的定位锚点或来源页码标记。");
+  }
   if (/<!--\s*(?:ids?\b|untranslated\b)/i.test(replacement)
       || /^ {0,3}\[\^[^\]\n]+\]:/m.test(replacement)
       || NOTE_LINK_RE.test(replacement)) {
@@ -238,8 +246,16 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown) {
       return value;
     });
     if (!inserted) {
-      const leading = /^\s*/.exec(content)[0];
-      updated = `${leading || newline + newline}${insertion}${newline}${newline}${content.slice(leading.length)}`;
+      // Refill an emptied segment after its anchor and source metadata.
+      let offset = 0;
+      if (parser.allowTextIds) {
+        for (const match of content.matchAll(TEXT_METADATA_RE)) {
+          if (content.slice(offset, match.index).trim()) break;
+          offset = match.index + match[0].length;
+        }
+      }
+      const leading = /^\s*/.exec(content.slice(offset))[0];
+      updated = `${content.slice(0, offset)}${leading || newline + newline}${insertion}${newline}${newline}${content.slice(offset + leading.length)}`;
     }
     return source.slice(0, current.contentStart) + updated + source.slice(current.contentEnd);
   }

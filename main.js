@@ -52,8 +52,9 @@ var __commonJS = (cb, mod) => function __require() {
 // segment-ai/segment-parser.js
 var require_segment_parser = __commonJS({
   "segment-ai/segment-parser.js"(exports2, module2) {
-    var SEGMENT_COMMENT_RE = /<!--\s*(ids?)\b\s*:?\s*([\s\S]*?)-->/gi;
+    var SEGMENT_COMMENT_RE = /<!--\s*(ids?)(?=[:\s])\s*:?\s*([\s\S]*?)-->/gi;
     var SEGMENT_TOKEN_RE = /\bs\d+[a-z]?-\d+-\d+\b/gi;
+    var TEXT_ID_RE = /^[\p{L}\d]+(?:[._-][\p{L}\d]+)*$/u;
     var READING_NOTE_LINE_RE = /^\[\[\s*notes\/[^|\]]+(?:\|[^\]]*)?\]\]$/i;
     var SegmentContextError = class extends Error {
       constructor(code, message) {
@@ -63,6 +64,9 @@ var require_segment_parser = __commonJS({
       }
     };
     var SegmentParser2 = class {
+      constructor({ allowTextIds = false } = {}) {
+        this.allowTextIds = allowTextIds;
+      }
       parse(text, sourcePath = "") {
         const source = String(text || "");
         const comments = this.parseComments(source);
@@ -71,11 +75,11 @@ var require_segment_parser = __commonJS({
         let line = 0;
         for (let index = 0; index < comments.length; index += 1) {
           const comment = comments[index];
-          if (comment.label !== "id") {
+          if (comment.label !== "id" && !this.allowTextIds) {
             continue;
           }
           const attached = comments[index + 1];
-          const hasOnlyWhitespaceBetween = Boolean(attached) && /^\s*$/.test(source.slice(comment.end, attached.start));
+          const hasOnlyWhitespaceBetween = comment.label === "id" && Boolean(attached) && /^\s*$/.test(source.slice(comment.end, attached.start));
           const hasAttachedIds = attached?.label === "ids" && hasOnlyWhitespaceBetween;
           const hasAttachedRepeatedPrimaryGroup = attached?.label === "id" && attached.ids.length > 1 && attached.ids[0] === comment.ids[0] && hasOnlyWhitespaceBetween;
           const hasAttachedGroup = hasAttachedIds || hasAttachedRepeatedPrimaryGroup;
@@ -122,7 +126,8 @@ var require_segment_parser = __commonJS({
       }
       normalizeId(value) {
         const normalized = String(value || "").trim().toLowerCase();
-        if (!/^s\d+[a-z]?-\d+-\d+$/.test(normalized)) {
+        const valid = this.allowTextIds ? TEXT_ID_RE : /^s\d+[a-z]?-\d+-\d+$/;
+        if (!valid.test(normalized)) {
           throw new SegmentContextError("InvalidSegmentId", `不是有效的分段 ID：${value}`);
         }
         return normalized;
@@ -146,6 +151,10 @@ var require_segment_parser = __commonJS({
         return comments;
       }
       idsFromText(value) {
+        if (this.allowTextIds) {
+          const tokens = String(value || "").toLowerCase().split(/[\s,，、;；]+/);
+          return [...new Set(tokens.filter((token) => TEXT_ID_RE.test(token)))];
+        }
         const ids = [];
         const seen = /* @__PURE__ */ new Set();
         SEGMENT_TOKEN_RE.lastIndex = 0;
@@ -183,6 +192,75 @@ var require_segment_parser = __commonJS({
       SegmentContextError,
       SegmentParser: SegmentParser2
     };
+  }
+});
+
+// src/bilingual-text.js
+var require_bilingual_text = __commonJS({
+  "src/bilingual-text.js"(exports2, module2) {
+    var { SegmentParser: SegmentParser2 } = require_segment_parser();
+    var ORIGINAL_PATH_RE2 = /^texts\/([^/]+)\/original\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
+    var TRANSLATION_PATH_RE2 = /^texts\/([^/]+)\/translation\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
+    var lessonParser = new SegmentParser2();
+    var textParser2 = new SegmentParser2({ allowTextIds: true });
+    function bilingualPaths2(path) {
+      const parts = String(path || "").replace(/\\/g, "/").split("/");
+      if (!/^texts?$/i.test(parts[0]) || parts.some((part) => !part || part === "." || part === "..")) return null;
+      const filename = parts.at(-1);
+      if (!/^.+\.md$/i.test(filename) || /^README\.md$/i.test(filename)) return null;
+      const roles = parts.filter((folder) => /^(original|translation)$/i.test(folder));
+      if (roles.length !== 1) return null;
+      const isOriginal = roles[0].toLowerCase() === "original";
+      const source = parts.join("/");
+      parts[parts.indexOf(roles[0])] = isOriginal ? "translation" : "original";
+      const originalPath = isOriginal ? source : parts.join("/");
+      const translationPath = isOriginal ? parts.join("/") : source;
+      const seminar = ORIGINAL_PATH_RE2.exec(originalPath)?.[1];
+      const isLesson = /^s\d+[a-z]?(?:-|$)/i.test(seminar || "");
+      return { originalPath, translationPath, isLesson };
+    }
+    function hasCompatibleLanguages(text) {
+      const start = text.search(/<!--\s*ids?(?=[:\s])/i);
+      const header = start < 0 ? text : text.slice(0, start);
+      const language = /^[ \t]*(?:<!--[ \t]*)?(source|translation)[-_]language\s*:\s*["']?([a-z]+)(?=[-_\s"']|$)/gim;
+      for (const [, field, code] of header.matchAll(language)) {
+        const expected = field.toLowerCase() === "source" ? "fr" : "zh";
+        if (code.toLowerCase() !== expected) return false;
+      }
+      return true;
+    }
+    function documentBody(text) {
+      return text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "").replace(/<!--[\s\S]*?-->/g, "").trim();
+    }
+    async function readBilingualText2(vault, paths) {
+      if (!paths) return null;
+      const files = [paths.originalPath, paths.translationPath].map((path) => vault.getAbstractFileByPath(path));
+      const isMarkdown = (file) => file?.extension?.toLowerCase() === "md";
+      if (!paths.isLesson && !files.every(isMarkdown)) return null;
+      const [originalText, translationText] = await Promise.all(files.map((file) => isMarkdown(file) ? vault.cachedRead(file) : ""));
+      if (!paths.isLesson && ![originalText, translationText].every(hasCompatibleLanguages)) return null;
+      const parser = paths.isLesson ? lessonParser : textParser2;
+      const originals = parser.parse(originalText, paths.originalPath);
+      const translations = parser.parse(translationText, paths.translationPath);
+      if (!paths.isLesson) {
+        if (!originals.length && !translations.length) {
+          const french = documentBody(originalText);
+          const chinese = documentBody(translationText);
+          if (!new RegExp("\\p{Script=Latin}", "u").test(french) || !new RegExp("\\p{Script=Han}", "u").test(chinese)) return null;
+          return {
+            originalText,
+            translationText,
+            originals: [{ markdown: french }],
+            translations: [{ markdown: chinese }],
+            wholeText: true
+          };
+        }
+        const ids = new Set(originals.flatMap((block) => block.ids));
+        if (!translations.some((block) => block.ids.some((id) => ids.has(id)))) return null;
+      }
+      return { originalText, translationText, originals, translations };
+    }
+    module2.exports = { ORIGINAL_PATH_RE: ORIGINAL_PATH_RE2, TRANSLATION_PATH_RE: TRANSLATION_PATH_RE2, bilingualPaths: bilingualPaths2, readBilingualText: readBilingualText2, textParser: textParser2 };
   }
 });
 
@@ -481,13 +559,12 @@ var require_reading_position = __commonJS({
 var require_bilingual_reading_view = __commonJS({
   "src/bilingual-reading-view.js"(exports2, module2) {
     var { Component: Component2, FileView, MarkdownRenderer, Scope, normalizePath: normalizePath2 } = require("obsidian");
-    var { SegmentParser: SegmentParser2 } = require_segment_parser();
+    var { bilingualPaths: bilingualPaths2, readBilingualText: readBilingualText2 } = require_bilingual_text();
     var { BilingualReadingSearch } = require_bilingual_reading_search();
     var { captureBilingualReadingPosition, restoreBilingualReadingPosition } = require_reading_position();
     var LACAN_BILINGUAL_VIEW_TYPE2 = "lacan-bilingual-reading";
-    var LESSON_PATH_RE = /^texts\/[^/]+\/(original|translation)\/(?:Leçon|Lecon|lesson)-\d+\.md$/i;
     var FOOTNOTE_DEFINITION_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\n(?:[ \t]*\n)*(?: {2,}|\t)[^\n]*)*/gm;
-    function pairBilingualBlocks(originalBlocks, translationBlocks) {
+    function pairBilingualBlocks(originalBlocks, translationBlocks, preserveOrder = false) {
       const nodes = [
         ...originalBlocks.map((block) => ({ block, language: "original" })),
         ...translationBlocks.map((block) => ({ block, language: "translation" }))
@@ -525,6 +602,9 @@ var require_bilingual_reading_view = __commonJS({
         group[language === "original" ? "originals" : "translations"].push(block);
         group.ids.push(...block.ids.filter((id) => !group.ids.includes(id)));
       });
+      if (preserveOrder && [...groups.values()].every((group) => group.originals.length)) {
+        return [...groups.values()];
+      }
       const compareId = (left, right) => left.localeCompare(right, "en", { numeric: true });
       return [...groups.values()].map((group) => ({
         ...group,
@@ -624,7 +704,7 @@ ${appended.join("\n\n")}`;
       }
       async setState(state = {}, result) {
         const candidate = String(state.sourcePath || state.file || "").replace(/\\/g, "/");
-        this.sourcePath = LESSON_PATH_RE.test(candidate) ? normalizePath2(candidate) : "";
+        this.sourcePath = bilingualPaths2(candidate) ? normalizePath2(candidate) : "";
         this.savedScrollTop = Math.max(0, Number(state.scrollTop) || 0);
         this.pendingReadingPosition = state.readingPosition || null;
         const previousFile = this.file;
@@ -635,7 +715,7 @@ ${appended.join("\n\n")}`;
         this.plugin.renderReadingToolbar();
       }
       async onLoadFile(file) {
-        this.sourcePath = LESSON_PATH_RE.test(file.path) ? file.path : "";
+        this.sourcePath = bilingualPaths2(file.path) ? file.path : "";
         await this.render({ scrollTop: this.savedScrollTop });
       }
       async onUnloadFile() {
@@ -644,7 +724,7 @@ ${appended.join("\n\n")}`;
       }
       async onRename(file) {
         if (file === this.file) {
-          this.sourcePath = LESSON_PATH_RE.test(file.path) ? file.path : "";
+          this.sourcePath = bilingualPaths2(file.path) ? file.path : "";
         }
         await super.onRename(file);
         if (file === this.file) {
@@ -687,17 +767,7 @@ ${appended.join("\n\n")}`;
         await super.onClose();
       }
       lessonPaths() {
-        if (!LESSON_PATH_RE.test(this.sourcePath)) {
-          return null;
-        }
-        return this.plugin.pathsFromOriginal(this.sourcePath) || this.plugin.pathsFromTranslation(this.sourcePath);
-      }
-      async readLesson(path) {
-        const file = this.plugin.app.vault.getAbstractFileByPath(path);
-        if (!file || file.extension !== "md") {
-          return "";
-        }
-        return this.plugin.app.vault.cachedRead(file);
+        return bilingualPaths2(this.sourcePath);
       }
       unloadMarkdown() {
         for (const component of this.markdownComponents) {
@@ -717,10 +787,10 @@ ${appended.join("\n\n")}`;
         const token = ++this.renderToken;
         const paths = this.lessonPaths();
         const stagingEl = rootEl.ownerDocument.createElement("div");
-        const rendered = { markdownComponents: /* @__PURE__ */ new Set() };
+        const rendered = { markdownComponents: /* @__PURE__ */ new Set(), isLesson: paths?.isLesson };
         let committed = false;
         try {
-          const [originalText, translationText] = paths ? await Promise.all([this.readLesson(paths.originalPath), this.readLesson(paths.translationPath)]) : ["", ""];
+          const data = await readBilingualText2(this.plugin.app.vault, paths);
           if (this.closed || token !== this.renderToken) {
             return;
           }
@@ -728,17 +798,16 @@ ${appended.join("\n\n")}`;
             this.pendingInlineRefresh = true;
             return;
           }
-          if (!paths) {
-            stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "请从研讨班原文或译文打开双语阅读。" });
+          if (!data) {
+            stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "请从成对的法语原文或中文译文打开双语阅读。" });
           } else {
-            const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
-            const title = [originalText, translationText].flatMap((text) => String(text).match(/^#\s+(.+)$/m)?.[1] || [])[0] || this.sourcePath.split("/").pop().replace(/\.md$/i, "");
-            headerEl.createEl("h1", { text: title });
-            const parser = new SegmentParser2();
-            const pairs = pairBilingualBlocks(
-              parser.parse(originalText, paths.originalPath),
-              parser.parse(translationText, paths.translationPath)
-            );
+            const { originalText, translationText, originals, translations, wholeText } = data;
+            if (!wholeText) {
+              const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
+              const title = [originalText, translationText].flatMap((text) => String(text).match(/^#\s+(.+)$/m)?.[1] || [])[0] || this.sourcePath.split("/").pop().replace(/\.md$/i, "");
+              headerEl.createEl("h1", { text: title });
+            }
+            const pairs = wholeText ? [{ originals, translations }] : pairBilingualBlocks(originals, translations, !paths.isLesson);
             const originalDefinitions = collectFootnoteDefinitions(originalText);
             const translationDefinitions = collectFootnoteDefinitions(translationText);
             if (!pairs.length) {
@@ -747,7 +816,7 @@ ${appended.join("\n\n")}`;
             const pairsEl = stagingEl.createDiv({ cls: "lacan-bilingual-pairs" });
             for (const pair of pairs) {
               const pairEl = pairsEl.createEl("section", { cls: "lacan-bilingual-pair" });
-              pairEl.dataset.segmentId = pair.ids[0];
+              if (pair.ids) pairEl.dataset.segmentId = pair.ids[0];
               for (const [language, blocks, text, sourcePath, definitions] of [
                 ["original", pair.originals, originalText, paths.originalPath, originalDefinitions],
                 ["translation", pair.translations, translationText, paths.translationPath, translationDefinitions]
@@ -796,17 +865,19 @@ ${appended.join("\n\n")}`;
       async renderBlock(pairEl, language, block, fileText, sourcePath, rendered, definitions) {
         const isOriginal = language === "original";
         const laneEl = pairEl.createDiv({ cls: `lacan-bilingual-language is-${language}`, attr: { lang: isOriginal ? "fr" : "zh" } });
-        laneEl.dataset.segmentId = block.primaryId;
-        laneEl.dataset.segmentIds = block.ids.join(" ");
+        if (block.primaryId) {
+          laneEl.dataset.segmentId = block.primaryId;
+          laneEl.dataset.segmentIds = block.ids.join(" ");
+        }
         laneEl.dataset.language = language;
         const headerEl = laneEl.createDiv({ cls: "lacan-bilingual-language-header" });
         headerEl.createSpan({ cls: "lacan-bilingual-language-label", text: isOriginal ? "法语原文" : "中文译文" });
-        if (this.plugin.settings.segmentAiEnabled) {
+        if (this.plugin.settings.segmentAiEnabled && rendered.isLesson) {
           headerEl.appendChild(this.plugin.createSegmentAiPreviewControl(sourcePath, block.primaryId));
         }
         const bodyEl = laneEl.createDiv({ cls: "lacan-bilingual-content markdown-rendered" });
-        if (!isOriginal) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
-        const markdown = blockReadingMarkdown(block, fileText, `${isOriginal ? "fr" : "zh"}-${block.primaryId}`, definitions);
+        if (!isOriginal && block.primaryId) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
+        const markdown = blockReadingMarkdown(block, fileText, `${isOriginal ? "fr" : "zh"}-${block.primaryId || "document"}`, definitions);
         if (!markdown) {
           bodyEl.createDiv({ cls: "lacan-bilingual-empty", text: !isOriginal && /<!--\s*untranslated\s*-->/i.test(block.markdown) ? "[该段尚未翻译]" : "[该段暂无正文]" });
           return;
@@ -815,6 +886,11 @@ ${appended.join("\n\n")}`;
         component.load();
         rendered.markdownComponents.add(component);
         await MarkdownRenderer.render(this.plugin.app, markdown, bodyEl, sourcePath, component);
+        if (!isOriginal && !rendered.isLesson) {
+          for (const anchor of bodyEl.querySelectorAll?.("a[id]:empty") || []) {
+            if (block.ids?.includes(anchor.id)) anchor.removeAttribute("id");
+          }
+        }
       }
     };
     module2.exports = {
@@ -2391,9 +2467,10 @@ var require_translation_inline_editor = __commonJS({
 var require_translation_inline_source = __commonJS({
   "src/translation-inline-source.js"(exports2, module2) {
     var { SegmentParser: SegmentParser2 } = require_segment_parser();
-    var parser = new SegmentParser2();
+    var defaultParser = new SegmentParser2();
     var FOOTNOTE_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\r?\n(?:[ \t]*\r?\n)*(?: {2,}|\t)[^\n]*)*/gm;
     var NOTE_LINK_RE = /^[ \t]*(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/im;
+    var TEXT_METADATA_RE = /^[ \t]*(?:<a[ \t]+id[ \t]*=[ \t]*(["'])[^"'\r\n]+\1[ \t]*>[ \t]*<\/a>|<!--[ \t]*source-(?:pdf-)?pages?[ \t]*:[^>\r\n]*-->)[ \t]*$/gim;
     var PROTECTED_RE = new RegExp([FOOTNOTE_RE.source, NOTE_LINK_RE.source, /<!--\s*untranslated\s*-->/.source].join("|"), "gim");
     var SEPARATOR_RE = /^(?:[ \t]*)(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
     function editError(code, message) {
@@ -2401,7 +2478,7 @@ var require_translation_inline_source = __commonJS({
       error.code = code;
       return error;
     }
-    function indexTranslationSource(text) {
+    function indexTranslationSource2(text, parser = defaultParser) {
       const source = String(text || "");
       const comments = parser.parseComments(source);
       const markers = [];
@@ -2442,7 +2519,7 @@ var require_translation_inline_source = __commonJS({
           if (marker === void 0) throw editError("TranslationSegmentMissing", `找不到译文分段：${id}`);
           const conflict = marker ? marker.ids.find((alias) => byId.get(alias) !== marker) : id;
           if (conflict) throw editError("TranslationSegmentConflict", `分段 ID ${conflict} 对应多个段落，无法安全编辑。`);
-          return segmentSnapshot(source, marker, id);
+          return segmentSnapshot(source, marker, id, parser);
         }
       };
     }
@@ -2458,10 +2535,12 @@ var require_translation_inline_source = __commonJS({
     function replacePlaceholders(markdown, replacement) {
       return markdown.replace(PROTECTED_RE, (match) => match.startsWith("<!--") ? replacement() : match);
     }
-    function protectedRanges(markdown) {
+    function protectedRanges(markdown, allowTextIds) {
       const ranges = [];
-      for (const match of markdown.matchAll(PROTECTED_RE)) {
-        ranges.push({ start: match.index, end: match.index + match[0].length });
+      for (const pattern of allowTextIds ? [PROTECTED_RE, TEXT_METADATA_RE] : [PROTECTED_RE]) {
+        for (const match of markdown.matchAll(pattern)) {
+          ranges.push({ start: match.index, end: match.index + match[0].length });
+        }
       }
       let merged = mergeRanges(ranges);
       const withoutProtected = (start, end) => {
@@ -2490,13 +2569,13 @@ var require_translation_inline_source = __commonJS({
       }
       return mergeRanges(ranges);
     }
-    function readTranslationSegment2(text, requestedId) {
-      return indexTranslationSource(text).readSegment(requestedId);
+    function readTranslationSegment2(text, requestedId, parser = defaultParser) {
+      return indexTranslationSource2(text, parser).readSegment(requestedId);
     }
-    function segmentSnapshot(source, marker, normalizedId) {
+    function segmentSnapshot(source, marker, normalizedId, parser) {
       const { contentEnd, contentLine } = marker;
       const content = source.slice(marker.end, contentEnd);
-      const ranges = protectedRanges(content);
+      const ranges = protectedRanges(content, parser.allowTextIds);
       const bodyRanges = [];
       const addBody = (start, end) => {
         const raw = content.slice(start, end);
@@ -2579,16 +2658,19 @@ var require_translation_inline_source = __commonJS({
       while (end < replacement.length && /\s/.test(replacement[end])) end += 1;
       return { start, end };
     }
-    function replaceTranslationSegment2(text, snapshot, replacementMarkdown) {
+    function replaceTranslationSegment2(text, snapshot, replacementMarkdown, parser = defaultParser) {
       const source = String(text || "");
       if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.ids.length) {
         throw editError("InvalidTranslationSnapshot", "缺少译文编辑的原始段落。请重新打开编辑。");
       }
-      const current = readTranslationSegment2(source, snapshot.primaryId);
+      const current = readTranslationSegment2(source, snapshot.primaryId, parser);
       if (current.markdown !== snapshot.markdown || current.markerText !== snapshot.markerText || current.ids.join(" ") !== snapshot.ids.join(" ")) {
         throw editError("TranslationEditConflict", "译文、注释、建言或分段 ID 已发生变化。请保留当前编辑内容，重新加载后再保存。");
       }
       const replacement = String(replacementMarkdown ?? "").replace(/\r\n/g, "\n").trim();
+      if (parser.allowTextIds && replacement.search(TEXT_METADATA_RE) !== -1) {
+        throw editError("InvalidTranslationEdit", "请勿在段落内容中加入独立的定位锚点或来源页码标记。");
+      }
       if (/<!--\s*(?:ids?\b|untranslated\b)/i.test(replacement) || /^ {0,3}\[\^[^\]\n]+\]:/m.test(replacement) || NOTE_LINK_RE.test(replacement)) {
         throw editError("InvalidTranslationEdit", "请勿在段落内容中加入分段 ID、未翻译标记、全章脚注定义或阅读笔记链接。");
       }
@@ -2605,8 +2687,15 @@ var require_translation_inline_source = __commonJS({
           return value;
         });
         if (!inserted) {
-          const leading = /^\s*/.exec(content2)[0];
-          updated2 = `${leading || newline + newline}${insertion}${newline}${newline}${content2.slice(leading.length)}`;
+          let offset = 0;
+          if (parser.allowTextIds) {
+            for (const match of content2.matchAll(TEXT_METADATA_RE)) {
+              if (content2.slice(offset, match.index).trim()) break;
+              offset = match.index + match[0].length;
+            }
+          }
+          const leading = /^\s*/.exec(content2.slice(offset))[0];
+          updated2 = `${content2.slice(0, offset)}${leading || newline + newline}${insertion}${newline}${newline}${content2.slice(offset + leading.length)}`;
         }
         return source.slice(0, current.contentStart) + updated2 + source.slice(current.contentEnd);
       }
@@ -2633,14 +2722,14 @@ var require_translation_inline_source = __commonJS({
       const updated = replacement ? replacePlaceholders(content, () => "") : content;
       return source.slice(0, current.contentStart) + updated + source.slice(current.contentEnd);
     }
-    module2.exports = { indexTranslationSource, readTranslationSegment: readTranslationSegment2, replaceTranslationSegment: replaceTranslationSegment2 };
+    module2.exports = { indexTranslationSource: indexTranslationSource2, readTranslationSegment: readTranslationSegment2, replaceTranslationSegment: replaceTranslationSegment2 };
   }
 });
 
 // src/translation-reading-preview.js
 var require_translation_reading_preview = __commonJS({
   "src/translation-reading-preview.js"(exports2, module2) {
-    var { indexTranslationSource } = require_translation_inline_source();
+    var { indexTranslationSource: indexTranslationSource2 } = require_translation_inline_source();
     var bindings = /* @__PURE__ */ new WeakMap();
     var sourceIndexes = /* @__PURE__ */ new Map();
     var EXCLUDED_TARGETS = [
@@ -2687,7 +2776,7 @@ var require_translation_reading_preview = __commonJS({
     function sourceIndex(source, sourcePath) {
       const cached = sourceIndexes.get(sourcePath);
       if (cached?.source === source) return cached;
-      const index = indexTranslationSource(source);
+      const index = indexTranslationSource2(source);
       sourceIndexes.delete(sourcePath);
       sourceIndexes.set(sourcePath, index);
       if (sourceIndexes.size > 4) sourceIndexes.delete(sourceIndexes.keys().next().value);
@@ -13514,6 +13603,7 @@ var {
   LACAN_BILINGUAL_VIEW_TYPE,
   LacanBilingualReadingView
 } = require_bilingual_reading_view();
+var { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser } = require_bilingual_text();
 var { captureMarkdownReadingPosition } = require_reading_position();
 var { FrenchDictionaryService } = require_french_dictionary_service();
 var { FrenchLookupPopup } = require_french_lookup_popup();
@@ -13521,7 +13611,7 @@ var { FrenchSelectionTranslator } = require_french_selection_translator();
 var { buildFrenchLookup } = require_french_lookup_text();
 var { EUDIC_AUTHORIZATION_URL, openEudicTokenModal } = require_eudic_token_modal();
 var { TranslationInlineEditor } = require_translation_inline_editor();
-var { readTranslationSegment, replaceTranslationSegment } = require_translation_inline_source();
+var { indexTranslationSource, readTranslationSegment, replaceTranslationSegment } = require_translation_inline_source();
 var { bindTranslationPreview } = require_translation_reading_preview();
 var { registerPdfReading, addPdfFileMenuItems } = require_pdf_reading();
 var { createProjectTransport, createVaultSyncStorage } = require_project_sync_obsidian();
@@ -13601,8 +13691,6 @@ var MarkdownRenderComponent = Component || class {
   }
 };
 var LESSON_FILE_RE = /^(?:Leçon|Lecon|lesson)-(\d+)\.md$/i;
-var ORIGINAL_PATH_RE = /^texts\/([^/]+)\/original\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
-var TRANSLATION_PATH_RE = /^texts\/([^/]+)\/translation\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
 var READING_NOTE_PATH_RE = /^texts\/([^/]+)\/notes\/(.+\.md)$/i;
 var SEGMENT_ID_ANCHOR_LINE_RE = /<!--\s*id\s*:?\s*(s\d+[a-z]?-\d+-\d+)\s*-->/i;
 var SEGMENT_ID_COMMENT_RE = /<!--\s*ids?\b\s*:?\s*([\s\S]*?)-->/gi;
@@ -13864,6 +13952,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
       this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => {
         if (eventName === "delete" || eventName === "rename") this.segmentPreviewCache.clear();
         this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath);
+        const active = bilingualPaths(this.app.workspace.getActiveFile?.()?.path);
+        if (active && !active.isLesson && [file?.path, oldPath].some((path) => path === active.originalPath || path === active.translationPath)) this.scheduleReadingToolbarRender();
       }));
     }
     this.registerEvent(this.app.workspace.on("editor-change", (_editor, info) => this.getKnowledgeLibrary().scheduleRefreshForChange(info?.file || this.app.workspace.getActiveFile?.())));
@@ -13973,6 +14063,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       window.clearTimeout(this.readingToolbarRenderTimer);
       this.readingToolbarRenderTimer = null;
     }
+    this.readingToolbarRequest = null;
     this.removeReadingToolbars();
     this.segmentAiSkillChangeUnsubscribe?.();
     this.segmentAiSkillChangeUnsubscribe = null;
@@ -14544,20 +14635,29 @@ module.exports = class LacanTranslationHelper extends Plugin {
   async openSegmentSource(sourcePath, segmentId) {
     return this.openSegmentId(segmentId, sourcePath);
   }
+  inlineTranslationParser(sourcePath) {
+    const paths = bilingualPaths(sourcePath);
+    if (!paths || paths.translationPath !== sourcePath) throw new Error("只能编辑中文译文。");
+    if (paths.isLesson) return void 0;
+    if (!(this.app.vault.getAbstractFileByPath(paths.originalPath) instanceof TFile)) {
+      throw new Error("找不到对应的法语原文，请重新打开双语阅读。");
+    }
+    return textParser;
+  }
   initializeTranslationInlineEditing() {
     this.translationPreviewCleanups = /* @__PURE__ */ new Set();
     this.translationInlineEditor = new TranslationInlineEditor({
       readSegment: async (sourcePath, segmentId) => {
-        if (!this.isTranslationLessonPath(sourcePath)) throw new Error("只能编辑中文译文课文。");
+        const parser = this.inlineTranslationParser(sourcePath);
         const file = this.app.vault.getAbstractFileByPath(sourcePath);
         if (!(file instanceof TFile)) throw new Error(`找不到译文文件：${sourcePath}`);
-        return { ...readTranslationSegment(await this.app.vault.read(file), segmentId), sourcePath, segmentId };
+        return { ...readTranslationSegment(await this.app.vault.read(file), segmentId, parser), sourcePath, segmentId };
       },
       saveSegment: async (snapshot, markdown) => {
-        if (!this.isTranslationLessonPath(snapshot.sourcePath)) throw new Error("只能编辑中文译文课文。");
+        const parser = this.inlineTranslationParser(snapshot.sourcePath);
         const file = this.app.vault.getAbstractFileByPath(snapshot.sourcePath);
         if (!(file instanceof TFile)) throw new Error("译文文件已移动或删除，请重新打开后编辑。");
-        await this.app.vault.process(file, (currentText) => replaceTranslationSegment(currentText, snapshot, markdown));
+        await this.app.vault.process(file, (currentText) => replaceTranslationSegment(currentText, snapshot, markdown, parser));
       },
       saveImage: (image, sourcePath) => this.saveTranslationInlineImage(image, sourcePath),
       onSaved: async ({ sourcePath }) => {
@@ -14575,7 +14675,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
   }
   async saveTranslationInlineImage(image, sourcePath) {
-    if (!this.isTranslationLessonPath(sourcePath)) throw new Error("只能编辑中文译文课文。");
+    this.inlineTranslationParser(sourcePath);
     const sourceFile = this.app.vault.getAbstractFileByPath(sourcePath);
     if (!(sourceFile instanceof TFile)) throw new Error("译文文件已移动或删除，请重新打开后编辑。");
     const extensions = {
@@ -14610,7 +14710,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return this.translationInlineEditor.open(options);
   }
   bindTranslationBlockEditing(bodyEl, sourcePath, segmentId) {
-    if (!this.isTranslationLessonPath(sourcePath)) return;
+    if (bilingualPaths(sourcePath)?.translationPath !== sourcePath) return;
     bodyEl.addClass("lacan-translation-editable");
     bodyEl.setAttribute("title", "双击编辑整段中文译文、注释和建言");
     bodyEl.addEventListener("dblclick", (event) => {
@@ -14793,40 +14893,55 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
   async openBilingualReading(sourcePath, sourceLeaf = this.app.workspace.activeLeaf) {
     const path = normalizePath(sourcePath || "");
-    if (!this.isSegmentAiLessonPath(path)) {
-      throw new Error("双语阅读仅适用于研讨班原文或译文课文。");
-    }
+    const paths = bilingualPaths(path);
+    if (!paths) throw new Error("双语阅读仅适用于文本目录中的法语原文和中文译文。");
     const leaf = sourceLeaf || this.app.workspace.getLeaf(false);
-    if (leaf.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) return;
-    const readingPosition = await this.captureReadingPosition(leaf.view, path);
+    const view = leaf.view;
+    if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) return;
+    const data = paths.isLesson ? null : await readBilingualText(this.app.vault, paths);
+    if (!paths.isLesson && !data) throw new Error("未找到可对照的同名法语原文和中文译文。");
+    const readingPosition = await this.captureReadingPosition(view, path, data);
+    if (leaf.view !== view || view?.file && view.file.path !== path) return;
     await leaf.setViewState({
       type: LACAN_BILINGUAL_VIEW_TYPE,
       state: { sourcePath: path, ...readingPosition ? { readingPosition } : {} },
       active: true
     });
   }
-  async captureReadingPosition(view, sourcePath) {
+  async captureReadingPosition(view, sourcePath, data) {
     if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) {
       return view.getReadingPosition();
     }
     if (!view || view.file?.path !== sourcePath) return null;
+    const paths = bilingualPaths(sourcePath);
+    if (!paths || data?.wholeText) return null;
+    const language = paths.translationPath === sourcePath ? "translation" : "original";
+    if (data) {
+      return captureMarkdownReadingPosition(view, language === "translation" ? data.translations : data.originals, language);
+    }
     const file = this.app.vault.getAbstractFileByPath(sourcePath);
-    if (file?.extension !== "md") return null;
+    if (file?.extension?.toLowerCase() !== "md") return null;
     const text = await this.app.vault.cachedRead(file);
-    const blocks = new SegmentParser().parse(text, sourcePath);
-    const language = this.isTranslationLessonPath(sourcePath) ? "translation" : "original";
+    const blocks = (paths.isLesson ? new SegmentParser() : textParser).parse(text, sourcePath);
     return captureMarkdownReadingPosition(view, blocks, language);
   }
   async openMonolingualReading(sourceView, targetPath, options = {}) {
     const file = this.app.vault.getAbstractFileByPath(targetPath);
-    if (file?.extension !== "md") throw new Error(`找不到目标文本：${targetPath}`);
+    if (file?.extension?.toLowerCase() !== "md") throw new Error(`找不到目标文本：${targetPath}`);
     const position = sourceView.getReadingPosition();
     let location = null;
     if (position) {
       const text = await this.app.vault.cachedRead(file);
-      for (const id of /* @__PURE__ */ new Set([position.segmentId, ...position.segmentIds || []])) {
-        location = this.findSegmentLocation(text, id);
-        if (location) break;
+      const ids = /* @__PURE__ */ new Set([position.segmentId, ...position.segmentIds || []]);
+      if (bilingualPaths(targetPath)?.isLesson) {
+        for (const id of ids) {
+          location = this.findSegmentLocation(text, id);
+          if (location) break;
+        }
+      } else {
+        const index = indexTranslationSource(text, textParser);
+        const marker = index.markers.find((item) => item.ids.some((id) => ids.has(id)));
+        if (marker) location = { line: index.readSegment(marker.primaryId).startLine };
       }
       if (!location) throw new Error(`目标文本中没有对应分段：${position.segmentId}`);
     }
@@ -15628,15 +15743,28 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
       this.renderReadingToolbar();
     }, delay);
   }
-  renderReadingToolbar() {
-    const activeView = this.app.workspace.activeLeaf?.view;
+  async renderReadingToolbar() {
+    const request = {};
+    this.readingToolbarRequest = request;
+    const workspace = this.app.workspace;
+    const activeLeaf = workspace.activeLeaf;
+    const activeView = activeLeaf?.view?.getViewType?.() === "file-explorer" ? workspace.getMostRecentLeaf?.()?.view : activeLeaf?.view;
     const isBilingual = activeView?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE;
     const file = isBilingual ? this.app.vault.getAbstractFileByPath(activeView.sourcePath) : this.app.workspace.getActiveFile();
-    if (!(file instanceof TFile) || !this.isSegmentAiLessonPath(file.path)) {
+    const paths = file instanceof TFile && bilingualPaths(file.path);
+    if (!paths) {
       this.removeReadingToolbars();
       return;
     }
-    const view = isBilingual ? activeView : Obsidian.MarkdownView ? this.app.workspace.getActiveViewOfType(Obsidian.MarkdownView) : activeView;
+    if (!isBilingual && !paths.isLesson) {
+      const data = await readBilingualText(this.app.vault, paths).catch(() => null);
+      if (request !== this.readingToolbarRequest || activeLeaf !== workspace.activeLeaf || file !== workspace.getActiveFile()) return;
+      if (!data) {
+        this.removeReadingToolbars();
+        return;
+      }
+    }
+    const view = isBilingual || activeView?.file === file || !Obsidian.MarkdownView ? activeView : workspace.getActiveViewOfType(Obsidian.MarkdownView);
     if (!view?.containerEl) {
       return;
     }
@@ -15644,7 +15772,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
     if (!toolbarMount) {
       return;
     }
-    const toolbarSignature = normalizePath(file.path);
+    const toolbarSignature = [isBilingual, normalizePath(file.path)].join(":");
     let toolbarEl = view.containerEl.querySelector(".lacan-compare-toolbar");
     if (!toolbarEl) {
       toolbarEl = document.createElement("div");
@@ -15680,7 +15808,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
   }
   renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf) {
     toolbarEl.empty();
-    if (this.isSegmentAiLessonPath(sourcePath || "")) {
+    if (bilingualPaths(sourcePath)) {
       const bilingualButton = toolbarEl.createEl("button", {
         cls: "lacan-compare-button lacan-bilingual-button",
         text: "双语阅读"

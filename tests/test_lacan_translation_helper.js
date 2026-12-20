@@ -1071,6 +1071,36 @@ try {
       toolbarPlugin.renderReadingToolbar();
       assert.strictEqual(removedToolbars, 1, "notes must not mount an empty reading toolbar");
       assert.deepStrictEqual(headerEl.children, [actionsEl]);
+
+      const article = "texts/Écricts/translation/Article-30.md";
+      const french = article.replace("/translation/", "/original/");
+      const bookFiles = new Map([article, french].map((path) => [path, Object.assign(new MockTFile(), {
+        path, extension: "md", content: "<!-- id: ecrits-30-0001 -->\n" + (path === article ? "中文。" : "Français."),
+      })]));
+      const { workspace, vault } = toolbarPlugin.app;
+      normalView.file = bookFiles.get(article);
+      workspace.getActiveFile = () => normalView.file;
+      workspace.activeLeaf = { view: { getViewType: () => "file-explorer" } };
+      workspace.getMostRecentLeaf = () => ({ view: normalView });
+      workspace.getActiveViewOfType = () => null;
+      vault.getAbstractFileByPath = (path) => bookFiles.get(path);
+      vault.cachedRead = async (file) => file.content;
+      await toolbarPlugin.renderReadingToolbar();
+      assert.equal(headerEl.children[0].children[0].textContent, "双语阅读", "the current book retains its toolbar when the file explorer is focused");
+      headerEl.children = [actionsEl];
+      bookFiles.get(french).content = "<!-- source-language: es -->\n<!-- id: ecrits-30-0001 -->\nEspañol.";
+      await toolbarPlugin.renderReadingToolbar();
+      assert.deepStrictEqual(headerEl.children, [actionsEl], "explicitly non-French sources must not offer French reading");
+      bookFiles.get(french).content = "<!-- id: ecrits-30-0001 -->\nFrançais.";
+      let resume;
+      vault.cachedRead = (file) => file.path === french
+        ? new Promise((resolve) => { resume = () => resolve(file.content); }) : file.content;
+      const delayed = toolbarPlugin.renderReadingToolbar();
+      normalView.file = notesFile;
+      await toolbarPlugin.renderReadingToolbar();
+      resume();
+      await delayed;
+      assert.deepStrictEqual(headerEl.children, [actionsEl], "a delayed read must not put the previous book's toolbar on a note");
     } finally {
       global.document.createElement = originalCreateElement;
     }

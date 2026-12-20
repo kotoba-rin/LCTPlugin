@@ -153,8 +153,6 @@ const run = async () => {
       on: (name, listener) => { modifyListener = listener; return "modify-listener"; },
       offref: (ref) => { removedEvent = ref; },
     } },
-    pathsFromOriginal: (pathname) => pathname.includes("/original/") ? { originalPath: pathname, translationPath: pathname.replace("/original/", "/translation/") } : null,
-    pathsFromTranslation: (pathname) => pathname.includes("/translation/") ? { originalPath: pathname.replace("/translation/", "/original/"), translationPath: pathname } : null,
     renderReadingToolbar() {},
     openMonolingualReading: (sourceView, path, options) => (
       sourceView.leaf.openFile(files.get(path), options)
@@ -371,10 +369,52 @@ const run = async () => {
     "history states retain the reading segment ID and language");
   await navigationView.onClose();
 
+  const articlePath = "texts/Écricts/translation/Article-30.md";
+  const frenchPath = articlePath.replace("/translation/", "/original/");
+  for (const [path, content] of [
+    [frenchPath, "<!-- id-prefix: ecrits-30 -->\n<!-- id: ecrits-30-0001 -->\nUn.\n<!-- id: ecrits-30-0002 -->\nDeux."],
+    [articlePath, "<!-- id: ecrits-30-0001 -->\n<!-- ids: ecrits-30-0001 ecrits-30-0002 -->\n一、二。"],
+  ]) files.set(path, { path, extension: "md", content });
+  plugin.settings.segmentAiEnabled = true;
+  const edits = [];
+  plugin.bindTranslationBlockEditing = (_body, path, id) => edits.push({ path, id });
+  const articleView = new LacanBilingualReadingView({ contentEl: new MockElement() }, plugin);
+  await articleView.setState({ file: articlePath });
+  assert.strictEqual(articleView.getState().sourcePath, articlePath);
+  assert.strictEqual(articleView.lessonPaths().originalPath, frenchPath);
+  const articlePairs = articleView.contentEl.querySelector(".lacan-bilingual-pairs").children;
+  assert.strictEqual(articlePairs.length, 1);
+  assert.deepStrictEqual(articlePairs[0].children.map((lane) => lane.children[1].textContent), ["Un.", "Deux.", "一、二。"]);
+  assert.ok(articlePairs[0].children.every((lane) => lane.children[0].children.length === 1),
+    "the lesson-only AI action must not appear on books");
+  assert.deepStrictEqual(edits, [{ path: articlePath, id: "ecrits-30-0001" }]);
+  await articleView.setState({ sourcePath: frenchPath });
+  assert.strictEqual(articleView.lessonPaths().translationPath, articlePath);
+  assert.strictEqual(articleView.getDisplayText(), "Article-30 · 双语阅读");
+  files.get(frenchPath).content = "<!-- id: preface -->\nPréface.\n<!-- id: appendice -->\nAppendice.";
+  files.get(articlePath).content = "<!-- id: preface -->\n前言。\n<!-- id: appendice -->\n附录。";
+  await articleView.render();
+  assert.deepStrictEqual(articleView.contentEl.querySelector(".lacan-bilingual-pairs").children.map((pair) => (
+    pair.dataset.segmentId
+  )), ["preface", "appendice"], "the chapter's source order wins over alphabetical IDs");
+  files.get(frenchPath).content = "# Lettre\n\nCher ami.";
+  files.get(articlePath).content = "---\nsource_language: fr\n---\n# 信\n\n亲爱的朋友。";
+  edits.length = 0;
+  await articleView.render();
+  const whole = articleView.contentEl.querySelector(".lacan-bilingual-pairs").children;
+  assert.equal(whole.length, 1);
+  assert.deepStrictEqual(whole[0].children.map((lane) => lane.children[1].textContent),
+    ["# Lettre\n\nCher ami.", "# 信\n\n亲爱的朋友。"]);
+  assert.equal(whole[0].dataset.segmentId, undefined);
+  assert.deepStrictEqual(edits, [], "do not invent editable segment IDs for whole documents");
+  await articleView.onClose();
+  delete plugin.bindTranslationBlockEditing;
+  plugin.settings.segmentAiEnabled = false;
+
   const invalid = new LacanBilingualReadingView({ contentEl: new MockElement() }, plugin);
   await invalid.setState({ sourcePath: "../texts/s7/original/Leçon-01.md" });
   assert.strictEqual(invalid.getState().sourcePath, "");
-  assert.ok(invalid.contentEl.children[0].textContent.includes("请从研讨班"));
+  assert.ok(invalid.contentEl.children[0].textContent.includes("双语阅读"));
   await invalid.onClose();
 
   const footnoteSource = (language) => Array.from({ length: 160 }, (_, index) => (

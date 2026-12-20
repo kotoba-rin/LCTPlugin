@@ -1,5 +1,7 @@
 const assert = require("assert");
+const { SegmentParser } = require("../segment-ai/segment-parser");
 const {
+  indexTranslationSource,
   readTranslationSegment,
   replaceTranslationSegment,
 } = require("../src/translation-inline-source");
@@ -142,4 +144,40 @@ for (const [body, expected] of [
 }
 const gluedNotes = "<!-- id: s8-01-0001 -->\n\n末句。## Notes\n\n[^1]: 课后脚注。\n";
 assert.strictEqual(readTranslationSegment(gluedNotes, "s8-01-0001").markdown, "末句。");
+
+const bookParser = new SegmentParser({ allowTextIds: true });
+const bookId = "allouch-amour-fr-backcover-0001";
+const anchor = `<a id="${bookId}"></a>`;
+const pages = "<!-- source-pdf-pages: 7-8 -->";
+const chapterBody = '## <a id="toc_marker-4-3"></a>小标题\n\n正文。\n\n> [注1] 注释。\n\n> <!-- 笔记 -->\n> 笔记。';
+const chapter = [
+  "<!-- id: " + bookId + " -->", anchor, pages, chapterBody,
+  "<!-- id: allouch-amour-fr-backcover-0002 -->", "<!-- source-pages: 9 -->", "后段。",
+].join("\n\n");
+assert.strictEqual(indexTranslationSource(chapter).markers.length, 0, "book IDs require an explicit parser");
+assert.strictEqual(indexTranslationSource(chapter, bookParser).markers.length, 2);
+for (const newline of ["\n", "\r\n"]) {
+  const source = chapter.replace(/\n/g, newline);
+  const before = readTranslationSegment(source, bookId, bookParser);
+  assert.strictEqual(before.markdown, chapterBody, "only standalone anchors and page metadata are hidden");
+  assert.strictEqual(before.startLine, 6);
+  const body = chapterBody.replace(/\n/g, newline);
+  const latest = source.replace(pages, "<!-- source-pdf-pages: 7-9 -->");
+  assert.strictEqual(replaceTranslationSegment(latest, before, "重写。", bookParser), latest.replace(body, "重写。"));
+  const cleared = replaceTranslationSegment(source, before, "", bookParser);
+  assert.strictEqual(cleared, source.replace(body, ""));
+  const empty = readTranslationSegment(cleared, bookId, bookParser);
+  assert.strictEqual(empty.markdown, "");
+  const refilled = replaceTranslationSegment(cleared, empty, "补译。", bookParser);
+  assert.ok(refilled.indexOf("补译。") > refilled.indexOf(pages), "the anchor and page reference still precede the text");
+  assert.strictEqual(readTranslationSegment(refilled, bookId, bookParser).markdown, "补译。");
+}
+for (const metadata of [anchor, pages, "<!-- source-pages: 7 -->"]) {
+  const before = readTranslationSegment(chapter, bookId, bookParser);
+  assert.throws(() => replaceTranslationSegment(chapter, before, "正文。\n" + metadata, bookParser),
+    (error) => error.code === "InvalidTranslationEdit");
+}
+const oldStyle = `<!-- id: s8-01-0001 -->\n${anchor}\n${pages}\n正文。`;
+assert.strictEqual(readTranslationSegment(oldStyle, "s8-01-0001").markdown, `${anchor}\n${pages}\n正文。`,
+  "the seminar editor keeps its existing rules");
 console.log("translation inline source tests passed");

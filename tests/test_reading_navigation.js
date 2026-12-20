@@ -111,6 +111,29 @@ async function run() {
   const beforeMissing = opened.length;
   await assert.rejects(() => plugin.openMonolingualReading(bilingualView, translationPath), /分段/);
   assert.strictEqual(opened.length, beforeMissing, "missing target IDs must leave the current reading view intact");
+
+  const article = "texts/Écricts/original/Article-30.md";
+  const chinese = article.replace("/original/", "/translation/");
+  texts[article] = "<!-- id-prefix: ecrits-30 -->\n<!-- id: ecrits-30-0001 -->\nUn.\n<!-- id: ecrits-30-0002 -->\nDeux.";
+  texts[chinese] = "<!-- id: ecrits-30-0001 -->\n<!-- ids: ecrits-30-0001 ecrits-30-0002 -->\n"
+    + '<a id="ecrits-30-0001"></a>\n<!-- source-pdf-pages: 1 -->\n\n一、二。';
+  assert.equal(plugin.isSegmentAiLessonPath(article), false);
+  assert.equal(plugin.isTranslationLessonPath(chinese), false, "books must not trigger skeleton or progress writes");
+  leaf.view.file.path = article;
+  leaf.view.currentMode.getScroll = () => 4;
+  await plugin.openBilingualReading(article, leaf);
+  assert.equal(states.at(-1).state.readingPosition.segmentId, "ecrits-30-0002");
+  const bookView = { leaf, getReadingPosition: () => states.at(-1).state.readingPosition };
+  await plugin.openMonolingualReading(bookView, chinese);
+  assert.equal(opened.at(-1).options.eState.scroll, 5, "skip the anchor and source metadata of the merged text");
+  leaf.view.file.path = chinese;
+  leaf.view.currentMode.getScroll = () => 5;
+  await plugin.openBilingualReading(chinese, leaf);
+  assert.equal(states.at(-1).state.readingPosition.language, "translation");
+  await plugin.openMonolingualReading(bookView, article);
+  assert.equal(opened.at(-1).options.eState.scroll, 2);
+  delete texts[article];
+  await assert.rejects(() => plugin.openBilingualReading(chinese, leaf), /未找到/);
   console.log("reading navigation tests passed");
 }
 

@@ -4,6 +4,7 @@ const {
   LACAN_BILINGUAL_VIEW_TYPE,
   LacanBilingualReadingView,
 } = require("./bilingual-reading-view");
+const { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser } = require("./bilingual-text");
 const { captureMarkdownReadingPosition } = require("./reading-position");
 const { FrenchDictionaryService } = require("./french-dictionary-service");
 const { FrenchLookupPopup } = require("./french-lookup-popup");
@@ -11,7 +12,7 @@ const { FrenchSelectionTranslator } = require("./french-selection-translator");
 const { buildFrenchLookup } = require("./french-lookup-text");
 const { EUDIC_AUTHORIZATION_URL, openEudicTokenModal } = require("./eudic-token-modal");
 const { TranslationInlineEditor } = require("./translation-inline-editor");
-const { readTranslationSegment, replaceTranslationSegment } = require("./translation-inline-source");
+const { indexTranslationSource, readTranslationSegment, replaceTranslationSegment } = require("./translation-inline-source");
 const { bindTranslationPreview } = require("./translation-reading-preview");
 const { registerPdfReading, addPdfFileMenuItems } = require("./pdf-reading");
 const { createProjectTransport, createVaultSyncStorage } = require("./project-sync-obsidian");
@@ -88,8 +89,6 @@ const MarkdownRenderComponent = Component || class {
 };
 
 const LESSON_FILE_RE = /^(?:Leçon|Lecon|lesson)-(\d+)\.md$/i;
-const ORIGINAL_PATH_RE = /^texts\/([^/]+)\/original\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
-const TRANSLATION_PATH_RE = /^texts\/([^/]+)\/translation\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
 const READING_NOTE_PATH_RE = /^texts\/([^/]+)\/notes\/(.+\.md)$/i;
 const SEGMENT_ID_ANCHOR_LINE_RE = /<!--\s*id\s*:?\s*(s\d+[a-z]?-\d+-\d+)\s*-->/i;
 const SEGMENT_ID_COMMENT_RE = /<!--\s*ids?\b\s*:?\s*([\s\S]*?)-->/gi;
@@ -403,6 +402,10 @@ module.exports = class LacanTranslationHelper extends Plugin {
       this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => {
         if (eventName === "delete" || eventName === "rename") this.segmentPreviewCache.clear();
         this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath);
+        const active = bilingualPaths(this.app.workspace.getActiveFile?.()?.path);
+        if (active && !active.isLesson && [file?.path, oldPath].some((path) => (
+          path === active.originalPath || path === active.translationPath
+        ))) this.scheduleReadingToolbarRender();
       }));
     }
     this.registerEvent(this.app.workspace.on("editor-change", (_editor, info) =>
@@ -531,6 +534,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       window.clearTimeout(this.readingToolbarRenderTimer);
       this.readingToolbarRenderTimer = null;
     }
+    this.readingToolbarRequest = null;
     this.removeReadingToolbars();
     this.segmentAiSkillChangeUnsubscribe?.();
     this.segmentAiSkillChangeUnsubscribe = null;
@@ -1161,20 +1165,30 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return this.openSegmentId(segmentId, sourcePath);
   }
 
+  inlineTranslationParser(sourcePath) {
+    const paths = bilingualPaths(sourcePath);
+    if (!paths || paths.translationPath !== sourcePath) throw new Error("只能编辑中文译文。");
+    if (paths.isLesson) return undefined;
+    if (!(this.app.vault.getAbstractFileByPath(paths.originalPath) instanceof TFile)) {
+      throw new Error("找不到对应的法语原文，请重新打开双语阅读。");
+    }
+    return textParser;
+  }
+
   initializeTranslationInlineEditing() {
     this.translationPreviewCleanups = new Set();
     this.translationInlineEditor = new TranslationInlineEditor({
       readSegment: async (sourcePath, segmentId) => {
-        if (!this.isTranslationLessonPath(sourcePath)) throw new Error("只能编辑中文译文课文。");
+        const parser = this.inlineTranslationParser(sourcePath);
         const file = this.app.vault.getAbstractFileByPath(sourcePath);
         if (!(file instanceof TFile)) throw new Error(`找不到译文文件：${sourcePath}`);
-        return { ...readTranslationSegment(await this.app.vault.read(file), segmentId), sourcePath, segmentId };
+        return { ...readTranslationSegment(await this.app.vault.read(file), segmentId, parser), sourcePath, segmentId };
       },
       saveSegment: async (snapshot, markdown) => {
-        if (!this.isTranslationLessonPath(snapshot.sourcePath)) throw new Error("只能编辑中文译文课文。");
+        const parser = this.inlineTranslationParser(snapshot.sourcePath);
         const file = this.app.vault.getAbstractFileByPath(snapshot.sourcePath);
         if (!(file instanceof TFile)) throw new Error("译文文件已移动或删除，请重新打开后编辑。");
-        await this.app.vault.process(file, (currentText) => replaceTranslationSegment(currentText, snapshot, markdown));
+        await this.app.vault.process(file, (currentText) => replaceTranslationSegment(currentText, snapshot, markdown, parser));
       },
       saveImage: (image, sourcePath) => this.saveTranslationInlineImage(image, sourcePath),
       onSaved: async ({ sourcePath }) => {
@@ -1197,7 +1211,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   async saveTranslationInlineImage(image, sourcePath) {
-    if (!this.isTranslationLessonPath(sourcePath)) throw new Error("只能编辑中文译文课文。");
+    this.inlineTranslationParser(sourcePath);
     const sourceFile = this.app.vault.getAbstractFileByPath(sourcePath);
     if (!(sourceFile instanceof TFile)) throw new Error("译文文件已移动或删除，请重新打开后编辑。");
     const extensions = {
@@ -1229,7 +1243,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   bindTranslationBlockEditing(bodyEl, sourcePath, segmentId) {
-    if (!this.isTranslationLessonPath(sourcePath)) return;
+    if (bilingualPaths(sourcePath)?.translationPath !== sourcePath) return;
     bodyEl.addClass("lacan-translation-editable");
     bodyEl.setAttribute("title", "双击编辑整段中文译文、注释和建言");
     bodyEl.addEventListener("dblclick", (event) => {
@@ -1460,12 +1474,15 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   async openBilingualReading(sourcePath, sourceLeaf = this.app.workspace.activeLeaf) {
     const path = normalizePath(sourcePath || "");
-    if (!this.isSegmentAiLessonPath(path)) {
-      throw new Error("双语阅读仅适用于研讨班原文或译文课文。");
-    }
+    const paths = bilingualPaths(path);
+    if (!paths) throw new Error("双语阅读仅适用于文本目录中的法语原文和中文译文。");
     const leaf = sourceLeaf || this.app.workspace.getLeaf(false);
-    if (leaf.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) return;
-    const readingPosition = await this.captureReadingPosition(leaf.view, path);
+    const view = leaf.view;
+    if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) return;
+    const data = paths.isLesson ? null : await readBilingualText(this.app.vault, paths);
+    if (!paths.isLesson && !data) throw new Error("未找到可对照的同名法语原文和中文译文。");
+    const readingPosition = await this.captureReadingPosition(view, path, data);
+    if (leaf.view !== view || (view?.file && view.file.path !== path)) return;
     await leaf.setViewState({
       type: LACAN_BILINGUAL_VIEW_TYPE,
       state: { sourcePath: path, ...(readingPosition ? { readingPosition } : {}) },
@@ -1473,29 +1490,41 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
   }
 
-  async captureReadingPosition(view, sourcePath) {
+  async captureReadingPosition(view, sourcePath, data) {
     if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) {
       return view.getReadingPosition();
     }
     if (!view || view.file?.path !== sourcePath) return null;
+    const paths = bilingualPaths(sourcePath);
+    if (!paths || data?.wholeText) return null;
+    const language = paths.translationPath === sourcePath ? "translation" : "original";
+    if (data) {
+      return captureMarkdownReadingPosition(view, language === "translation" ? data.translations : data.originals, language);
+    }
     const file = this.app.vault.getAbstractFileByPath(sourcePath);
-    if (file?.extension !== "md") return null;
+    if (file?.extension?.toLowerCase() !== "md") return null;
     const text = await this.app.vault.cachedRead(file);
-    const blocks = new SegmentParser().parse(text, sourcePath);
-    const language = this.isTranslationLessonPath(sourcePath) ? "translation" : "original";
+    const blocks = (paths.isLesson ? new SegmentParser() : textParser).parse(text, sourcePath);
     return captureMarkdownReadingPosition(view, blocks, language);
   }
 
   async openMonolingualReading(sourceView, targetPath, options = {}) {
     const file = this.app.vault.getAbstractFileByPath(targetPath);
-    if (file?.extension !== "md") throw new Error(`找不到目标文本：${targetPath}`);
+    if (file?.extension?.toLowerCase() !== "md") throw new Error(`找不到目标文本：${targetPath}`);
     const position = sourceView.getReadingPosition();
     let location = null;
     if (position) {
       const text = await this.app.vault.cachedRead(file);
-      for (const id of new Set([position.segmentId, ...(position.segmentIds || [])])) {
-        location = this.findSegmentLocation(text, id);
-        if (location) break;
+      const ids = new Set([position.segmentId, ...(position.segmentIds || [])]);
+      if (bilingualPaths(targetPath)?.isLesson) {
+        for (const id of ids) {
+          location = this.findSegmentLocation(text, id);
+          if (location) break;
+        }
+      } else {
+        const index = indexTranslationSource(text, textParser);
+        const marker = index.markers.find((item) => item.ids.some((id) => ids.has(id)));
+        if (marker) location = { line: index.readSegment(marker.primaryId).startLine };
       }
       if (!location) throw new Error(`目标文本中没有对应分段：${position.segmentId}`);
     }
@@ -2381,20 +2410,35 @@ module.exports = class LacanTranslationHelper extends Plugin {
     }, delay);
   }
 
-  renderReadingToolbar() {
-    const activeView = this.app.workspace.activeLeaf?.view;
+  async renderReadingToolbar() {
+    const request = {};
+    this.readingToolbarRequest = request;
+    const workspace = this.app.workspace;
+    const activeLeaf = workspace.activeLeaf;
+    const activeView = activeLeaf?.view?.getViewType?.() === "file-explorer"
+      ? workspace.getMostRecentLeaf?.()?.view : activeLeaf?.view;
     const isBilingual = activeView?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE;
     const file = isBilingual
       ? this.app.vault.getAbstractFileByPath(activeView.sourcePath)
       : this.app.workspace.getActiveFile();
-    if (!(file instanceof TFile) || !this.isSegmentAiLessonPath(file.path)) {
+    const paths = file instanceof TFile && bilingualPaths(file.path);
+    if (!paths) {
       this.removeReadingToolbars();
       return;
     }
+    if (!isBilingual && !paths.isLesson) {
+      // Only inspect the active pair. A late read must not affect a different tab.
+      const data = await readBilingualText(this.app.vault, paths).catch(() => null);
+      if (request !== this.readingToolbarRequest || activeLeaf !== workspace.activeLeaf
+          || file !== workspace.getActiveFile()) return;
+      if (!data) {
+        this.removeReadingToolbars();
+        return;
+      }
+    }
 
-    const view = isBilingual ? activeView : Obsidian.MarkdownView
-      ? this.app.workspace.getActiveViewOfType(Obsidian.MarkdownView)
-      : activeView;
+    const view = isBilingual || activeView?.file === file || !Obsidian.MarkdownView
+      ? activeView : workspace.getActiveViewOfType(Obsidian.MarkdownView);
     if (!view?.containerEl) {
       return;
     }
@@ -2404,7 +2448,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       return;
     }
 
-    const toolbarSignature = normalizePath(file.path);
+    const toolbarSignature = [isBilingual, normalizePath(file.path)].join(":");
     let toolbarEl = view.containerEl.querySelector(".lacan-compare-toolbar");
     if (!toolbarEl) {
       toolbarEl = document.createElement("div");
@@ -2446,7 +2490,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf) {
     toolbarEl.empty();
-    if (this.isSegmentAiLessonPath(sourcePath || "")) {
+    if (bilingualPaths(sourcePath)) {
       const bilingualButton = toolbarEl.createEl("button", {
         cls: "lacan-compare-button lacan-bilingual-button",
         text: "双语阅读",
