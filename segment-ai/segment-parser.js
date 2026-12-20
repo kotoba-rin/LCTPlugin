@@ -1,5 +1,6 @@
-const SEGMENT_COMMENT_RE = /<!--\s*(ids?)\b\s*:?\s*([\s\S]*?)-->/gi;
+const SEGMENT_COMMENT_RE = /<!--\s*(ids?)(?=[:\s])\s*:?\s*([\s\S]*?)-->/gi;
 const SEGMENT_TOKEN_RE = /\bs\d+[a-z]?-\d+-\d+\b/gi;
+const TEXT_ID_RE = /^[\p{L}\d]+(?:[._-][\p{L}\d]+)*$/u;
 const READING_NOTE_LINE_RE = /^\[\[\s*notes\/[^|\]]+(?:\|[^\]]*)?\]\]$/i;
 
 class SegmentContextError extends Error {
@@ -11,6 +12,10 @@ class SegmentContextError extends Error {
 }
 
 class SegmentParser {
+  constructor({ allowTextIds = false } = {}) {
+    this.allowTextIds = allowTextIds;
+  }
+
   parse(text, sourcePath = "") {
     const source = String(text || "");
     const comments = this.parseComments(source);
@@ -20,13 +25,13 @@ class SegmentParser {
 
     for (let index = 0; index < comments.length; index += 1) {
       const comment = comments[index];
-      if (comment.label !== "id") {
+      if (comment.label !== "id" && !this.allowTextIds) {
         continue;
       }
 
       const attached = comments[index + 1];
       const hasOnlyWhitespaceBetween = (
-        Boolean(attached)
+        comment.label === "id" && Boolean(attached)
         && /^\s*$/.test(source.slice(comment.end, attached.start))
       );
       const hasAttachedIds = (
@@ -88,7 +93,8 @@ class SegmentParser {
 
   normalizeId(value) {
     const normalized = String(value || "").trim().toLowerCase();
-    if (!/^s\d+[a-z]?-\d+-\d+$/.test(normalized)) {
+    const valid = this.allowTextIds ? TEXT_ID_RE : /^s\d+[a-z]?-\d+-\d+$/;
+    if (!valid.test(normalized)) {
       throw new SegmentContextError("InvalidSegmentId", `不是有效的分段 ID：${value}`);
     }
     return normalized;
@@ -114,6 +120,10 @@ class SegmentParser {
   }
 
   idsFromText(value) {
+    if (this.allowTextIds) {
+      const tokens = String(value || "").toLowerCase().split(/[\s,，、;；]+/);
+      return [...new Set(tokens.filter((token) => TEXT_ID_RE.test(token)))];
+    }
     const ids = [];
     const seen = new Set();
     SEGMENT_TOKEN_RE.lastIndex = 0;

@@ -52,6 +52,22 @@ for (const newline of ["\n", "\r\n", "\r"]) {
 assert.deepStrictEqual(parser.parse(""), []);
 assert.deepStrictEqual(parser.parse("<!-- ids: s8-01-0001 -->\nNo primary marker."), []);
 
+const textParser = new SegmentParser({ allowTextIds: true });
+const article = [
+  "<!-- id-prefix: ecrits-30 -->",
+  "<!-- id: ecrits-30-0001 -->",
+  "Premier.",
+  "<!-- id: ecrits-30-0002 -->",
+  "<!-- ids: ecrits-30-0002 ecrits-30-0003 -->",
+  "Suite.",
+].join("\n");
+assert.deepStrictEqual(parser.parse(article), [], "the AI lesson parser keeps its seminar-only IDs");
+assert.deepStrictEqual(textParser.parse(article).map((block) => block.ids), [
+  ["ecrits-30-0001"], ["ecrits-30-0002", "ecrits-30-0003"],
+], "collection metadata must not become an extra bilingual segment");
+const preface = textParser.parse("<!-- ids: allouch-amour-fr-prologue-0001, allouch-amour-fr-prologue-0002 -->\n序言");
+assert.strictEqual(textParser.findByRequestedId(preface, "ALLOUCH-AMOUR-FR-PROLOGUE-0002").markdown, "序言");
+
 const count = 12000;
 const sections = [];
 const expected = [];

@@ -1,14 +1,13 @@
 const { Component, FileView, MarkdownRenderer, Scope, normalizePath } = require("obsidian");
-const { SegmentParser } = require("../segment-ai/segment-parser");
+const { bilingualPaths, readBilingualText } = require("./bilingual-text");
 const { BilingualReadingSearch } = require("./bilingual-reading-search");
 const { captureBilingualReadingPosition, restoreBilingualReadingPosition } = require("./reading-position");
 
 const LACAN_BILINGUAL_VIEW_TYPE = "lacan-bilingual-reading";
-const LESSON_PATH_RE = /^texts\/[^/]+\/(original|translation)\/(?:Leçon|Lecon|lesson)-\d+\.md$/i;
 const FOOTNOTE_DEFINITION_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\n(?:[ \t]*\n)*(?: {2,}|\t)[^\n]*)*/gm;
 
 // Connected ID groups keep merged translations together without repeating them.
-function pairBilingualBlocks(originalBlocks, translationBlocks) {
+function pairBilingualBlocks(originalBlocks, translationBlocks, preserveOrder = false) {
   const nodes = [
     ...originalBlocks.map((block) => ({ block, language: "original" })),
     ...translationBlocks.map((block) => ({ block, language: "translation" })),
@@ -47,6 +46,10 @@ function pairBilingualBlocks(originalBlocks, translationBlocks) {
     group[language === "original" ? "originals" : "translations"].push(block);
     group.ids.push(...block.ids.filter((id) => !group.ids.includes(id)));
   });
+  // Chapter IDs can be words like "preface" and "appendix", not an ordering key.
+  if (preserveOrder && [...groups.values()].every((group) => group.originals.length)) {
+    return [...groups.values()];
+  }
   const compareId = (left, right) => left.localeCompare(right, "en", { numeric: true });
   return [...groups.values()].map((group) => ({
     ...group,
@@ -164,7 +167,7 @@ class LacanBilingualReadingView extends FileView {
 
   async setState(state = {}, result) {
     const candidate = String(state.sourcePath || state.file || "").replace(/\\/g, "/");
-    this.sourcePath = LESSON_PATH_RE.test(candidate) ? normalizePath(candidate) : "";
+    this.sourcePath = bilingualPaths(candidate) ? normalizePath(candidate) : "";
     this.savedScrollTop = Math.max(0, Number(state.scrollTop) || 0);
     this.pendingReadingPosition = state.readingPosition || null;
     const previousFile = this.file;
@@ -177,7 +180,7 @@ class LacanBilingualReadingView extends FileView {
   }
 
   async onLoadFile(file) {
-    this.sourcePath = LESSON_PATH_RE.test(file.path) ? file.path : "";
+    this.sourcePath = bilingualPaths(file.path) ? file.path : "";
     await this.render({ scrollTop: this.savedScrollTop });
   }
 
@@ -188,7 +191,7 @@ class LacanBilingualReadingView extends FileView {
 
   async onRename(file) {
     if (file === this.file) {
-      this.sourcePath = LESSON_PATH_RE.test(file.path) ? file.path : "";
+      this.sourcePath = bilingualPaths(file.path) ? file.path : "";
     }
     await super.onRename(file);
     if (file === this.file) {
@@ -235,19 +238,7 @@ class LacanBilingualReadingView extends FileView {
   }
 
   lessonPaths() {
-    if (!LESSON_PATH_RE.test(this.sourcePath)) {
-      return null;
-    }
-    return this.plugin.pathsFromOriginal(this.sourcePath)
-      || this.plugin.pathsFromTranslation(this.sourcePath);
-  }
-
-  async readLesson(path) {
-    const file = this.plugin.app.vault.getAbstractFileByPath(path);
-    if (!file || file.extension !== "md") {
-      return "";
-    }
-    return this.plugin.app.vault.cachedRead(file);
+    return bilingualPaths(this.sourcePath);
   }
 
   unloadMarkdown() {
@@ -271,12 +262,10 @@ class LacanBilingualReadingView extends FileView {
     // Keep the current lesson mounted until the asynchronous Markdown work ends.
     // A second refresh must never capture a position clamped by a partial page.
     const stagingEl = rootEl.ownerDocument.createElement("div");
-    const rendered = { markdownComponents: new Set() };
+    const rendered = { markdownComponents: new Set(), isLesson: paths?.isLesson };
     let committed = false;
     try {
-      const [originalText, translationText] = paths
-        ? await Promise.all([this.readLesson(paths.originalPath), this.readLesson(paths.translationPath)])
-        : ["", ""];
+      const data = await readBilingualText(this.plugin.app.vault, paths);
       if (this.closed || token !== this.renderToken) {
         return;
       }
@@ -284,19 +273,18 @@ class LacanBilingualReadingView extends FileView {
         this.pendingInlineRefresh = true;
         return;
       }
-      if (!paths) {
-        stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "请从研讨班原文或译文打开双语阅读。" });
+      if (!data) {
+        stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "请从成对的法语原文或中文译文打开双语阅读。" });
       } else {
-        const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
-        const title = [originalText, translationText].flatMap((text) => (
-          String(text).match(/^#\s+(.+)$/m)?.[1] || []
-        ))[0] || this.sourcePath.split("/").pop().replace(/\.md$/i, "");
-        headerEl.createEl("h1", { text: title });
-        const parser = new SegmentParser();
-        const pairs = pairBilingualBlocks(
-          parser.parse(originalText, paths.originalPath),
-          parser.parse(translationText, paths.translationPath)
-        );
+        const { originalText, translationText, originals, translations, wholeText } = data;
+        if (!wholeText) {
+          const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
+          const title = [originalText, translationText].flatMap((text) => (
+            String(text).match(/^#\s+(.+)$/m)?.[1] || []
+          ))[0] || this.sourcePath.split("/").pop().replace(/\.md$/i, "");
+          headerEl.createEl("h1", { text: title });
+        }
+        const pairs = wholeText ? [{ originals, translations }] : pairBilingualBlocks(originals, translations, !paths.isLesson);
         const originalDefinitions = collectFootnoteDefinitions(originalText);
         const translationDefinitions = collectFootnoteDefinitions(translationText);
         if (!pairs.length) {
@@ -305,7 +293,7 @@ class LacanBilingualReadingView extends FileView {
         const pairsEl = stagingEl.createDiv({ cls: "lacan-bilingual-pairs" });
         for (const pair of pairs) {
           const pairEl = pairsEl.createEl("section", { cls: "lacan-bilingual-pair" });
-          pairEl.dataset.segmentId = pair.ids[0];
+          if (pair.ids) pairEl.dataset.segmentId = pair.ids[0];
           for (const [language, blocks, text, sourcePath, definitions] of [
             ["original", pair.originals, originalText, paths.originalPath, originalDefinitions],
             ["translation", pair.translations, translationText, paths.translationPath, translationDefinitions],
@@ -357,17 +345,19 @@ class LacanBilingualReadingView extends FileView {
   async renderBlock(pairEl, language, block, fileText, sourcePath, rendered, definitions) {
     const isOriginal = language === "original";
     const laneEl = pairEl.createDiv({ cls: `lacan-bilingual-language is-${language}`, attr: { lang: isOriginal ? "fr" : "zh" } });
-    laneEl.dataset.segmentId = block.primaryId;
-    laneEl.dataset.segmentIds = block.ids.join(" ");
+    if (block.primaryId) {
+      laneEl.dataset.segmentId = block.primaryId;
+      laneEl.dataset.segmentIds = block.ids.join(" ");
+    }
     laneEl.dataset.language = language;
     const headerEl = laneEl.createDiv({ cls: "lacan-bilingual-language-header" });
     headerEl.createSpan({ cls: "lacan-bilingual-language-label", text: isOriginal ? "法语原文" : "中文译文" });
-    if (this.plugin.settings.segmentAiEnabled) {
+    if (this.plugin.settings.segmentAiEnabled && rendered.isLesson) {
       headerEl.appendChild(this.plugin.createSegmentAiPreviewControl(sourcePath, block.primaryId));
     }
     const bodyEl = laneEl.createDiv({ cls: "lacan-bilingual-content markdown-rendered" });
-    if (!isOriginal) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
-    const markdown = blockReadingMarkdown(block, fileText, `${isOriginal ? "fr" : "zh"}-${block.primaryId}`, definitions);
+    if (!isOriginal && block.primaryId) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
+    const markdown = blockReadingMarkdown(block, fileText, `${isOriginal ? "fr" : "zh"}-${block.primaryId || "document"}`, definitions);
     if (!markdown) {
       bodyEl.createDiv({ cls: "lacan-bilingual-empty", text: !isOriginal && /<!--\s*untranslated\s*-->/i.test(block.markdown) ? "[该段尚未翻译]" : "[该段暂无正文]" });
       return;
@@ -376,6 +366,12 @@ class LacanBilingualReadingView extends FileView {
     component.load();
     rendered.markdownComponents.add(component);
     await MarkdownRenderer.render(this.plugin.app, markdown, bodyEl, sourcePath, component);
+    // Both files can repeat the same empty HTML anchors. Keep one target per pair.
+    if (!isOriginal && !rendered.isLesson) {
+      for (const anchor of bodyEl.querySelectorAll?.("a[id]:empty") || []) {
+        if (block.ids?.includes(anchor.id)) anchor.removeAttribute("id");
+      }
+    }
   }
 }
 

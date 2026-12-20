@@ -1,12 +1,23 @@
 # 拉康翻译助手
 
-用于在 Obsidian 中阅读、编辑和对照拉康研讨班法中原译文的桌面端插件，提供逐段阅读、章节笔记、法语查词和本地 CLI 分段分析。
+用于在 Obsidian 中对照阅读拉康研讨班及其他法中翻译作品的桌面端插件，提供译文编辑、章节笔记、法语查词和本地 CLI 分段分析。
 
 **Obsidian 社区下载**：[Lacan Translation Helper](https://community.obsidian.md/plugins/lacan-translation-helper)
 
 本仓库是从[拉康中文翻译项目](https://github.com/Kotoba-Rin/Lacan-Chinese-Translation-Project)中迁出的独立插件源码仓库。插件名称为 `Lacan Translation Helper`，ID 为 `lacan-translation-helper`。**插件代码**在 `kotoba-rin/LCTPlugin` 维护，**研讨班文本**仍在原翻译项目维护；插件默认从 KotobaRin 的 WordPress 同域文库接口同步原项目的已发布内容。
 
-研讨班专用功能按以下 Vault 目录及稳定分段 ID 工作：
+## 双语阅读
+
+打开法语原文或中文译文，点击顶部「双语阅读」。再次点击可切换到中文或法语单语阅读。作品无需加入 Base 清单，插件会在 `texts/` 或 `text/` 下的 `original/` 和 `translation/` 目录中按相同的相对路径配对，例如
+
+```text
+texts/Écricts/original/Article-30.md
+texts/Écricts/translation/Article-30.md
+```
+
+两侧使用共同的分段标记（如 `<!-- id: ecrits-30-0001 -->`）时，插件按 ID 对齐，支持合并译文、切换语言时保留段落位置和双击编辑中文译文。两侧均无段号的法中正文按整篇只读显示。插件兼容没有语种声明的旧稿，若文件头的 `source_language`、`translation_language` 或相应的连字符写法明确指定其他语种，则跳过该作品。
+
+Base 同步、译文骨架、进度统计和分段 AI 功能仍使用研讨班的课次格式
 
 ```text
 texts/<seminar>/

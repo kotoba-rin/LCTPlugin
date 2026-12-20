@@ -141,6 +141,24 @@ function setup() {
 }
 
 async function run() {
+  const book = setup();
+  const article = "texts/lettres-a-sade/translation/Part-01.md";
+  const french = article.replace("/translation/", "/original/");
+  const bookId = "lettres-sade-01-0001";
+  const metadata = '<!-- id: lettres-sade-01-0001 -->\n<a id="lettres-sade-01-0001"></a>\n<!-- source-pages: 1 -->\n\n';
+  for (const [path, body] of [[article, "封面"], [french, "Couverture"]]) {
+    book.files.set(path, new TFile(path));
+    book.texts.set(path, metadata + body);
+  }
+  const bookSnapshot = await book.editor.readSegment(article, bookId);
+  assert.equal(bookSnapshot.markdown, "封面");
+  await book.editor.saveSegment(bookSnapshot, "新版封面");
+  assert.equal(book.texts.get(article), metadata + "新版封面");
+  assert.deepStrictEqual(book.calls.processed, [article]);
+  await assert.rejects(book.editor.readSegment(french, bookId), /只能编辑中文/);
+  book.files.delete(french);
+  await assert.rejects(book.editor.saveSegment(bookSnapshot, "不应保存"), /找不到对应/);
+
   const imagePaste = setup();
   assert.strictEqual(typeof imagePaste.editor.saveImage, "function", "inline editing must accept clipboard images through the Obsidian attachment integration");
   const imageBytes = new Uint8Array([137, 80, 78, 71]).buffer;
