@@ -20,6 +20,11 @@ const onloadSource = source.slice(onloadStart, onunloadStart);
 const onunloadEnd = source.indexOf("registerProjectBasesView()", onunloadStart);
 const onunloadSource = source.slice(onunloadStart, onunloadEnd);
 
+assert.match(
+  onloadSource,
+  /await this\.registerFreudReading\(\);\s*this\.registerView\?\.\(\s*LACAN_BILINGUAL_VIEW_TYPE/,
+  "restored bilingual tabs must start rendering after the Freud backlink index is ready"
+);
 assert.ok(
   !/require\(\s*["']\.{1,2}\/segment-ai\//.test(main),
   "released main.js must bundle segment-ai modules for Obsidian's plugin loader"

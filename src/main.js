@@ -331,11 +331,13 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.segmentAiSkillDiscoveryPromise = null;
     this.segmentAiEphemeralPersistTimer = null;
 
+    // Registering the view can immediately start restoring an open volume.
+    // Its first paragraphs need the same backlink index as its last ones.
+    await this.registerFreudReading();
     this.registerView?.(
       LACAN_BILINGUAL_VIEW_TYPE,
       (leaf) => new LacanBilingualReadingView(leaf, this)
     );
-    await this.registerFreudReading();
     if (this.freudVault) return;
     this.registerView?.(
       LACAN_INTERPRETATION_VIEW_TYPE,

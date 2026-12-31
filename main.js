@@ -614,20 +614,32 @@ var require_reading_position = __commonJS({
         lane.dataset?.language
       );
     }
-    function captureBilingualReadingPosition(rootEl) {
+    function captureBilingualReadingPosition(rootEl, onCapture, orderedLanes) {
       if (!rootEl?.getBoundingClientRect || rootEl.scrollTop <= 0) return null;
       const viewport = rootEl.getBoundingClientRect();
-      const lanes = Array.from(rootEl.querySelectorAll?.(BILINGUAL_LANES) || []);
-      for (const lane of lanes) {
+      const lanes = orderedLanes || rootEl.querySelectorAll?.(BILINGUAL_LANES) || [];
+      let low = 0;
+      let high = lanes.length;
+      while (low < high) {
+        const mid = low + high >>> 1;
+        if (lanes[mid].getBoundingClientRect().bottom <= viewport.top) low = mid + 1;
+        else high = mid;
+      }
+      for (let i = low; i < lanes.length; i++) {
+        const lane = lanes[i];
         const rect = lane.getBoundingClientRect();
-        if (rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom) {
+        if (rect.top >= viewport.bottom) break;
+        if (rect.height > 0 && rect.bottom > viewport.top) {
           const position = lanePosition(lane);
-          if (position) return position;
+          if (position) {
+            onCapture?.(lane, rect.top - viewport.top);
+            return position;
+          }
         }
       }
       return null;
     }
-    function restoreBilingualReadingPosition(rootEl, position, onRestore) {
+    function restoreBilingualReadingPosition(rootEl, position, onRestore, offset = 0) {
       if (!rootEl?.getBoundingClientRect || !position?.segmentId) return false;
       const requested = readingPosition(position.segmentId, position.segmentIds, position.language);
       const lanes = Array.from(rootEl.querySelectorAll?.(BILINGUAL_LANES) || []).map((lane) => ({ lane, position: lanePosition(lane), rect: lane.getBoundingClientRect() })).filter((item) => item.position && item.rect.height > 0);
@@ -636,8 +648,8 @@ var require_reading_position = __commonJS({
       const sameLanguage = lanes.filter((item) => item.position.language === requested.language);
       const target = sameLanguage.find(exact) || sameLanguage.find(alias) || lanes.find(exact) || lanes.find(alias);
       if (!target) return false;
-      rootEl.scrollTop += target.rect.top - rootEl.getBoundingClientRect().top;
-      onRestore?.(target.position);
+      rootEl.scrollTop += target.rect.top - rootEl.getBoundingClientRect().top - offset;
+      onRestore?.(target.position, target.lane);
       return true;
     }
     function markdownSourceLine(view) {
@@ -662,6 +674,7 @@ var require_reading_position = __commonJS({
       return current ? readingPosition(current.primaryId, current.ids, language) : null;
     }
     module2.exports = {
+      BILINGUAL_LANES,
       captureBilingualReadingPosition,
       restoreBilingualReadingPosition,
       captureMarkdownReadingPosition: captureMarkdownReadingPosition2
@@ -675,7 +688,7 @@ var require_bilingual_reading_view = __commonJS({
     var { Component: Component2, FileView, MarkdownRenderer, Scope, normalizePath: normalizePath2 } = require("obsidian");
     var { bilingualPaths: bilingualPaths2, readBilingualText: readBilingualText2 } = require_bilingual_text();
     var { BilingualReadingSearch } = require_bilingual_reading_search();
-    var { captureBilingualReadingPosition, restoreBilingualReadingPosition } = require_reading_position();
+    var { BILINGUAL_LANES, captureBilingualReadingPosition, restoreBilingualReadingPosition } = require_reading_position();
     var LACAN_BILINGUAL_VIEW_TYPE2 = "lacan-bilingual-reading";
     var FOOTNOTE_DEFINITION_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\n(?:[ \t]*\n)*(?: {2,}|\t)[^\n]*)*/gm;
     function pairBilingualBlocks(originalBlocks, translationBlocks, preserveOrder = false, originalLabel = "法语原文") {
@@ -769,12 +782,15 @@ ${appended.join("\n\n")}`;
         this.plugin = plugin;
         this.allowNoFile = true;
         this.sourcePath = "";
-        this.savedScrollTop = 0;
+        this.lastReading = { scrollTop: 0 };
         this.pendingReadingPosition = null;
         this.originalLanguage = "fr";
         this.originalLabel = "法语原文";
         this.freudLanes = null;
-        this.lastJump = null;
+        this.onReadingScroll = () => {
+          this.readingSnapshot();
+          if (!this.pendingReadingPosition) this.plugin.app.workspace?.requestSaveLayout?.();
+        };
         this.renderToken = 0;
         this.markdownComponents = /* @__PURE__ */ new Set();
         this.refreshTimer = null;
@@ -815,24 +831,39 @@ ${appended.join("\n\n")}`;
         return this.contentEl || this.containerEl?.querySelector?.(".view-content") || this.containerEl?.children?.[1];
       }
       getState() {
-        const readingPosition = this.pendingReadingPosition || this.getReadingPosition();
+        const { scrollTop, position, offset } = this.readingSnapshot();
         return {
           ...super.getState(),
           sourcePath: this.sourcePath,
-          scrollTop: this.contentRoot()?.scrollTop ?? this.savedScrollTop,
-          ...readingPosition ? { readingPosition } : {}
+          scrollTop,
+          ...position ? { readingPosition: position, readingOffset: offset } : {}
         };
       }
       getReadingPosition() {
+        return this.readingSnapshot().position || null;
+      }
+      canMeasure(root) {
+        if (!root || root.hidden || root.clientHeight === 0) return false;
+        const style = root.ownerDocument?.defaultView?.getComputedStyle?.(root);
+        return style?.getPropertyValue?.("--lct-reader-ready") !== "";
+      }
+      readingSnapshot() {
+        if (this.pendingReadingPosition) return this.pendingReadingPosition;
         const root = this.contentRoot();
-        if (this.lastJump && this.lastJump.scrollTop === root?.scrollTop) return this.lastJump.position;
-        return captureBilingualReadingPosition(root);
+        if (this.lastReading.scrollTop === root?.scrollTop || !this.canMeasure(root)) return this.lastReading;
+        const snapshot = { scrollTop: root.scrollTop };
+        snapshot.position = captureBilingualReadingPosition(root, (lane, offset) => {
+          snapshot.lane = lane;
+          snapshot.offset = offset;
+        }, this.freudLanes?.ordered);
+        this.lastReading = snapshot;
+        return snapshot;
       }
-      rememberJump(root, position) {
+      rememberJump(root, position, lane, offset) {
         this.pendingReadingPosition = null;
-        this.lastJump = { scrollTop: root.scrollTop, position };
+        this.lastReading = { scrollTop: root.scrollTop, position, lane, offset };
       }
-      scrollToSegment(segmentId, language = "translation", segmentIds = []) {
+      scrollToSegment(segmentId, language = "translation", segmentIds = [], offset = 0) {
         const root = this.contentRoot();
         const id = segmentKey(segmentId);
         if (!root || !id || this.closed) return false;
@@ -840,7 +871,8 @@ ${appended.join("\n\n")}`;
           return restoreBilingualReadingPosition(
             root,
             { segmentId: id, segmentIds, language },
-            (position) => this.rememberJump(root, position)
+            (position, lane2) => this.rememberJump(root, position, lane2, offset),
+            offset
           );
         }
         const { original, translation } = this.freudLanes;
@@ -850,13 +882,17 @@ ${appended.join("\n\n")}`;
         const lane = ids.map((key) => preferred.get(key)).find(Boolean) || ids.map((key) => other.get(key)).find(Boolean);
         const rect = lane?.getBoundingClientRect?.();
         if (!rect?.height) return false;
-        if (id.endsWith("-title")) root.scrollTop = 0;
-        else root.scrollTop += rect.top - root.getBoundingClientRect().top;
+        if (id.endsWith("-title")) {
+          root.scrollTop = 0;
+          this.rememberJump(root, null);
+          return true;
+        }
+        root.scrollTop += rect.top - root.getBoundingClientRect().top - offset;
         this.rememberJump(root, {
           segmentId: lane.dataset.segmentId,
           segmentIds: lane.dataset.segmentIds.split(" "),
           language: lane.dataset.language
-        });
+        }, lane, offset);
         return true;
       }
       followFreudNote(event) {
@@ -869,32 +905,61 @@ ${appended.join("\n\n")}`;
         event.stopPropagation();
       }
       restorePendingPosition() {
-        const position = this.pendingReadingPosition;
-        if (position) this.scrollToSegment(position.segmentId, position.language, position.segmentIds);
+        if (this.closed || this.committedToken !== this.renderToken) return;
+        const root = this.contentRoot();
+        if (!this.canMeasure(root)) {
+          this.pendingReadingPosition ||= this.lastReading;
+          return;
+        }
+        if (this.pendingReadingPosition) {
+          const { scrollTop, position, offset } = this.pendingReadingPosition;
+          if (position && this.scrollToSegment(position.segmentId, position.language, position.segmentIds, offset)) return;
+          const firstLane = position && root.querySelectorAll?.(BILINGUAL_LANES)[0];
+          if (firstLane?.getBoundingClientRect().height === 0) return;
+          root.scrollTop = scrollTop;
+          this.pendingReadingPosition = null;
+          this.lastReading = { scrollTop: 0 };
+          this.readingSnapshot();
+          return;
+        }
+        const saved = this.lastReading;
+        if (!saved.lane || root.scrollTop !== saved.scrollTop) return;
+        const rect = saved.lane.getBoundingClientRect();
+        if (!rect.height) return;
+        const shift = rect.top - root.getBoundingClientRect().top - saved.offset;
+        if (Math.abs(shift) >= 0.5) {
+          root.scrollTop += shift;
+          saved.scrollTop = root.scrollTop;
+        }
       }
       onResize() {
         super.onResize?.();
-        if (this.committedToken === this.renderToken) this.restorePendingPosition();
+        this.restorePendingPosition();
       }
       async setState(state = {}, result) {
         const candidate = String(state.sourcePath || state.file || "").replace(/\\/g, "/");
         const paths = bilingualPaths2(candidate);
         this.sourcePath = paths ? normalizePath2(candidate) : "";
-        this.savedScrollTop = Math.max(0, Number(state.scrollTop) || 0);
-        this.pendingReadingPosition = state.readingPosition || (state.segmentId ? {
+        this.committedToken = null;
+        const position = state.readingPosition || (state.segmentId ? {
           segmentId: state.segmentId,
           language: this.sourcePath === paths?.originalPath ? "original" : "translation"
         } : null);
+        this.pendingReadingPosition = {
+          scrollTop: Math.max(0, Number(state.scrollTop) || 0),
+          position,
+          offset: Number.isFinite(state.readingOffset) ? state.readingOffset : 0
+        };
         const previousFile = this.file;
         await super.setState({ ...state, file: this.sourcePath }, result || {});
         if (this.file === previousFile || !this.file) {
-          await this.render({ scrollTop: this.savedScrollTop });
+          await this.render();
         }
         this.plugin.renderReadingToolbar();
       }
       async onLoadFile(file) {
         this.sourcePath = bilingualPaths2(file.path) ? file.path : "";
-        await this.render({ scrollTop: this.savedScrollTop });
+        await this.render();
       }
       async onUnloadFile() {
         this.renderToken += 1;
@@ -927,6 +992,7 @@ ${appended.join("\n\n")}`;
       }
       async onOpen() {
         this.closed = false;
+        this.contentRoot()?.addEventListener("scroll", this.onReadingScroll, { passive: true });
         if (!this.modifyEvent && this.plugin.app.vault.on) {
           this.modifyEvent = this.plugin.app.vault.on("modify", (file) => {
             const paths = this.lessonPaths();
@@ -944,6 +1010,7 @@ ${appended.join("\n\n")}`;
       }
       async onClose() {
         this.closed = true;
+        this.contentRoot()?.removeEventListener?.("scroll", this.onReadingScroll);
         this.renderToken += 1;
         clearTimeout(this.refreshTimer);
         this.refreshTimer = null;
@@ -960,14 +1027,16 @@ ${appended.join("\n\n")}`;
         return bilingualPaths2(this.sourcePath);
       }
       unloadMarkdown() {
+        this.readingObserver?.disconnect();
+        this.readingObserver = null;
         this.freudLanes = null;
-        this.lastJump = null;
+        this.lastReading = { scrollTop: 0 };
         for (const component of this.markdownComponents) {
           component.unload();
         }
         this.markdownComponents.clear();
       }
-      async render({ scrollTop: requestedScrollTop } = {}) {
+      async render() {
         const rootEl = this.contentRoot();
         if (this.closed || !rootEl) {
           return;
@@ -1002,7 +1071,7 @@ ${appended.join("\n\n")}`;
             if (data.isFreud) {
               rendered.originalLanguage = data.originalLanguage;
               rendered.originalLabel = data.originalLabel;
-              rendered.freudLanes = { original: /* @__PURE__ */ new Map(), translation: /* @__PURE__ */ new Map() };
+              rendered.freudLanes = { original: /* @__PURE__ */ new Map(), translation: /* @__PURE__ */ new Map(), ordered: [] };
             }
             if (!wholeText) {
               const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
@@ -1057,7 +1126,8 @@ ${appended.join("\n\n")}`;
             this.pendingInlineRefresh = true;
             return;
           }
-          const scrollTop = requestedScrollTop ?? rootEl.scrollTop ?? this.savedScrollTop;
+          const { scrollTop, position, offset } = this.readingSnapshot();
+          this.pendingReadingPosition = { scrollTop, position, offset };
           this.pendingInlineRefresh = false;
           this.readingSearch?.clearMatches();
           this.unloadMarkdown();
@@ -1071,9 +1141,13 @@ ${appended.join("\n\n")}`;
           this.markdownComponents = rendered.markdownComponents;
           this.committedToken = token;
           committed = true;
-          rootEl.scrollTop = scrollTop;
+          const Observer = rootEl.ownerDocument.defaultView?.ResizeObserver;
+          if (Observer) {
+            this.readingObserver = new Observer(() => this.restorePendingPosition());
+            this.readingObserver.observe(rootEl);
+            for (const child of rootEl.children) this.readingObserver.observe(child);
+          }
           this.restorePendingPosition();
-          this.savedScrollTop = rootEl.scrollTop;
           this.readingSearch?.refresh();
         } catch (error) {
           if (!this.closed && token === this.renderToken) {
@@ -1094,6 +1168,7 @@ ${appended.join("\n\n")}`;
           laneEl.dataset.segmentId = block.primaryId;
           laneEl.dataset.segmentIds = block.ids.join(" ");
           if (rendered.freudLanes) {
+            rendered.freudLanes.ordered.push(laneEl);
             for (const id of block.ids) rendered.freudLanes[language].set(segmentKey(id), laneEl);
           }
         }
@@ -14367,11 +14442,11 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.segmentAiModelDiscoveryPromise = null;
     this.segmentAiSkillDiscoveryPromise = null;
     this.segmentAiEphemeralPersistTimer = null;
+    await this.registerFreudReading();
     this.registerView?.(
       LACAN_BILINGUAL_VIEW_TYPE,
       (leaf) => new LacanBilingualReadingView(leaf, this)
     );
-    await this.registerFreudReading();
     if (this.freudVault) return;
     this.registerView?.(
       LACAN_INTERPRETATION_VIEW_TYPE,
