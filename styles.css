@@ -1630,3 +1630,31 @@
 .lacan-translation-inline-error {
   color: var(--text-error);
 }
+
+/* Cross-vault reading references. Keep the surrounding translation unchanged. */
+.lct-freud-id {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+.lct-backlinks {
+  margin-block: .4em .65em;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: normal;
+  line-height: 1.65;
+  text-align: start;
+}
+.lct-backlinks > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+.lct-backlinks > ul {
+  padding-inline-start: 1.35em;
+  margin-block: .25em 0;
+}
+.lct-segment-input { width: min(75%, 26em); margin-inline-end: .5em; }
+@media print {
+  .lct-backlinks { display: none; }
+}

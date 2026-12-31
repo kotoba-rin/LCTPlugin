@@ -195,28 +195,126 @@ var require_segment_parser = __commonJS({
   }
 });
 
+// src/freud-parser.js
+var require_freud_parser = __commonJS({
+  "src/freud-parser.js"(exports2, module2) {
+    var { SegmentParser: SegmentParser2 } = require_segment_parser();
+    var LABELS = /* @__PURE__ */ new Map([
+      ["de", "德语原文"],
+      ["fr", "法语原文"],
+      ["en", "英语原文"],
+      ["es", "西班牙语原文"]
+    ]);
+    function header(source) {
+      const marker = source.search(/<!--\s*ids?(?=[:\s])/i);
+      return marker < 0 ? source : source.slice(0, marker);
+    }
+    function languageInfo(code) {
+      return { originalLanguage: code, originalLabel: LABELS.get(code) };
+    }
+    function freudLanguages(...texts) {
+      const declaration = /^[ \t]*(?:<!--[ \t]*)?(source|target|translation)[-_]language\s*:\s*["']?([a-z]+)(?=[-_\s"']|$)/gim;
+      let original;
+      for (const text of texts) {
+        for (const [, field, value] of header(text).matchAll(declaration)) {
+          const code = value.toLowerCase();
+          if (field.toLowerCase() === "source") {
+            if (!LABELS.has(code) || original && original !== code) return null;
+            original = code;
+          } else if (code !== "zh") return null;
+        }
+      }
+      return languageInfo(original || "de");
+    }
+    function removeTargets(markdown, ids) {
+      return markdown.replace(/<(a|span)\b([^>]*)\s+id\s*=\s*["']([^"']+)["']([^>]*)>/gi, (_, tag, before, id, after) => {
+        ids.add(id.toLowerCase());
+        return "<" + tag + before + after + ">";
+      }).replace(/<a>\s*<\/a>/gi, "").replace(/<span>([^<]*)<\/span>/gi, "$1");
+    }
+    function bodyLines(source) {
+      return source.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, "")).replace(/<a\s+id=["'][^"']+["']\s*>[ \t]*<\/a>/gi, "").replace(/[ \t]*\^(?:freud|gw-bib|gw-ed)-[\w-]+[ \t]*$/gim, "").split("\n");
+    }
+    var FreudParser = class extends SegmentParser2 {
+      constructor() {
+        super({ allowTextIds: true });
+      }
+      parse(text, sourcePath = "") {
+        const source = String(text || "").replace(/\r\n/g, "\n").replace(/^[ \t]*>[ \t]*(?=<!--)/gm, "");
+        const blocks = super.parse(source, sourcePath);
+        if (!blocks.length) return blocks;
+        const lines = bodyLines(source);
+        const intro = header(source);
+        const lead = intro.split("\n").filter((line) => /^\s*>/.test(line)).join("\n");
+        for (const block of blocks) {
+          const ids = new Set(block.ids);
+          let body = block.markdown;
+          for (const match of body.matchAll(/<!--\s*gw-alias:\s*([\w.-]+)\s*-->/gi)) {
+            ids.add(match[1].toLowerCase());
+          }
+          for (let n = block.startLine; n <= block.endLine; n++) {
+            if (lines[n]?.replace(/^[\s>]+/, "")) {
+              block.bodyLine = n;
+              break;
+            }
+          }
+          const anchor = /<!--\s*gw-note-anchor:\s*([\w.-]+)/i.exec(body);
+          const head = /<!--\s*gw-note-head:\s*([\w.-]+)/i.exec(body);
+          if (anchor) block.noteAnchor = anchor[1];
+          if (head) block.noteHead = head[1];
+          const language = /<!--\s*source-language:\s*([a-z]+)/i.exec(body)?.[1].toLowerCase();
+          if (LABELS.has(language)) Object.assign(block, languageInfo(language));
+          if (block === blocks[0]) {
+            removeTargets(intro, ids);
+            if (lead) body = lead + "\n\n" + body;
+          }
+          body = removeTargets(body, ids).replace(/<!--[\s\S]*?-->/g, "").replace(/[ \t]*\^(?:freud|gw-bib|gw-ed)-[\w-]+[ \t]*$/gim, "").replace(/(?:\n[ \t]*>[ \t]*)+\s*$/, "").trim().replace(/\n{3,}/g, "\n\n");
+          block.ids = [...ids];
+          block.markdown = body;
+          block.visibleText = this.visibleText(body);
+        }
+        return blocks;
+      }
+    };
+    module2.exports = { freudParser: new FreudParser(), freudLanguages };
+  }
+});
+
 // src/bilingual-text.js
 var require_bilingual_text = __commonJS({
   "src/bilingual-text.js"(exports2, module2) {
     var { SegmentParser: SegmentParser2 } = require_segment_parser();
+    var { freudParser: freudParser2, freudLanguages } = require_freud_parser();
     var ORIGINAL_PATH_RE2 = /^texts\/([^/]+)\/original\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
     var TRANSLATION_PATH_RE2 = /^texts\/([^/]+)\/translation\/((?:Leçon|Lecon|lesson)-\d+\.md)$/i;
     var lessonParser = new SegmentParser2();
     var textParser2 = new SegmentParser2({ allowTextIds: true });
     function bilingualPaths2(path) {
       const parts = String(path || "").replace(/\\/g, "/").split("/");
-      if (!/^texts?$/i.test(parts[0]) || parts.some((part) => !part || part === "." || part === "..")) return null;
+      if (parts.some((part) => !part || part === "." || part === "..")) return null;
       const filename = parts.at(-1);
       if (!/^.+\.md$/i.test(filename) || /^README\.md$/i.test(filename)) return null;
+      const source = parts.join("/");
+      const appendix = /^(appendices\/(?:bibliography\/)?)(?:translation\/)?GW-\d{2}-[^/]+\.md$/i.exec(source);
+      if (appendix) {
+        return {
+          originalPath: appendix[1] + filename,
+          translationPath: appendix[1] + "translation/" + filename,
+          isLesson: false,
+          isFreud: true
+        };
+      }
+      const isFreud = /^(?:texts|supplement)\/\d{2}_GW-[^/]+\/(?:original|translation)\/[^/]+\.md$/i.test(source);
+      if (!isFreud && !/^texts?$/i.test(parts[0])) return null;
       const roles = parts.filter((folder) => /^(original|translation)$/i.test(folder));
       if (roles.length !== 1) return null;
       const isOriginal = roles[0].toLowerCase() === "original";
-      const source = parts.join("/");
       parts[parts.indexOf(roles[0])] = isOriginal ? "translation" : "original";
       const originalPath = isOriginal ? source : parts.join("/");
       const translationPath = isOriginal ? parts.join("/") : source;
       const seminar = ORIGINAL_PATH_RE2.exec(originalPath)?.[1];
       const isLesson = /^s\d+[a-z]?(?:-|$)/i.test(seminar || "");
+      if (isFreud) return { originalPath, translationPath, isLesson, isFreud };
       return { originalPath, translationPath, isLesson };
     }
     function hasCompatibleLanguages(text) {
@@ -238,12 +336,14 @@ var require_bilingual_text = __commonJS({
       const isMarkdown = (file) => file?.extension?.toLowerCase() === "md";
       if (!paths.isLesson && !files.every(isMarkdown)) return null;
       const [originalText, translationText] = await Promise.all(files.map((file) => isMarkdown(file) ? vault.cachedRead(file) : ""));
-      if (!paths.isLesson && ![originalText, translationText].every(hasCompatibleLanguages)) return null;
-      const parser = paths.isLesson ? lessonParser : textParser2;
+      const languages = paths.isFreud ? freudLanguages(originalText, translationText) : null;
+      if (paths.isFreud && !languages) return null;
+      if (!paths.isFreud && !paths.isLesson && ![originalText, translationText].every(hasCompatibleLanguages)) return null;
+      const parser = paths.isFreud ? freudParser2 : paths.isLesson ? lessonParser : textParser2;
       const originals = parser.parse(originalText, paths.originalPath);
       const translations = parser.parse(translationText, paths.translationPath);
       if (!paths.isLesson) {
-        if (!originals.length && !translations.length) {
+        if (!paths.isFreud && !originals.length && !translations.length) {
           const french = documentBody(originalText);
           const chinese = documentBody(translationText);
           if (!new RegExp("\\p{Script=Latin}", "u").test(french) || !new RegExp("\\p{Script=Han}", "u").test(chinese)) return null;
@@ -258,9 +358,10 @@ var require_bilingual_text = __commonJS({
         const ids = new Set(originals.flatMap((block) => block.ids));
         if (!translations.some((block) => block.ids.some((id) => ids.has(id)))) return null;
       }
-      return { originalText, translationText, originals, translations };
+      const data = { originalText, translationText, originals, translations };
+      return paths.isFreud ? { ...data, isFreud: true, ...languages } : data;
     }
-    module2.exports = { ORIGINAL_PATH_RE: ORIGINAL_PATH_RE2, TRANSLATION_PATH_RE: TRANSLATION_PATH_RE2, bilingualPaths: bilingualPaths2, readBilingualText: readBilingualText2, textParser: textParser2 };
+    module2.exports = { ORIGINAL_PATH_RE: ORIGINAL_PATH_RE2, TRANSLATION_PATH_RE: TRANSLATION_PATH_RE2, bilingualPaths: bilingualPaths2, readBilingualText: readBilingualText2, textParser: textParser2, freudParser: freudParser2 };
   }
 });
 
@@ -270,38 +371,47 @@ var require_bilingual_reading_search = __commonJS({
     var nextSearchId = 0;
     var BLOCK_TAGS = /* @__PURE__ */ new Set(["P", "DIV", "SECTION", "BLOCKQUOTE", "LI", "UL", "OL", "PRE", "TABLE", "TR", "TD", "TH", "H1", "H2", "H3", "H4", "H5", "H6"]);
     var EXCLUDED = "script, style, input, textarea, button, select, svg, .katex-mathml, .lacan-translation-inline-editor";
-    function findTextRanges(rootEl, query) {
+    function indexBody(body, win) {
+      const nodes = [];
+      let text = "";
+      const newline = () => {
+        if (text && !text.endsWith("\n")) text += "\n";
+      };
+      const visit = (node) => {
+        if (node.nodeType === 3) {
+          const value = node.nodeValue || "";
+          nodes.push({ node, start: text.length, end: text.length + value.length });
+          text += value;
+          return;
+        }
+        if (node.nodeType !== 1 || node.matches(EXCLUDED) || node.hidden) return;
+        const style = win?.getComputedStyle?.(node);
+        if (style?.display === "none" || style?.visibility === "hidden") return;
+        if (node.tagName === "BR") {
+          newline();
+          return;
+        }
+        const block = BLOCK_TAGS.has(node.tagName);
+        if (block) newline();
+        for (const child of node.childNodes) visit(child);
+        if (block) newline();
+      };
+      visit(body);
+      return { text, nodes };
+    }
+    function findTextRanges(rootEl, query, cache) {
       if (!query) return [];
       const doc = rootEl.ownerDocument;
       const win = doc.defaultView;
       const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
       const ranges = [];
       for (const body of rootEl.querySelectorAll(".lacan-bilingual-content")) {
-        const nodes = [];
-        let text = "";
-        const newline = () => {
-          if (text && !text.endsWith("\n")) text += "\n";
-        };
-        const visit = (node) => {
-          if (node.nodeType === 3) {
-            const value = node.nodeValue || "";
-            nodes.push({ node, start: text.length, end: text.length + value.length });
-            text += value;
-            return;
-          }
-          if (node.nodeType !== 1 || node.matches(EXCLUDED) || node.hidden) return;
-          const style = win?.getComputedStyle?.(node);
-          if (style?.display === "none" || style?.visibility === "hidden") return;
-          if (node.tagName === "BR") {
-            newline();
-            return;
-          }
-          const block = BLOCK_TAGS.has(node.tagName);
-          if (block) newline();
-          for (const child of node.childNodes) visit(child);
-          if (block) newline();
-        };
-        visit(body);
+        let entry = cache?.get(body);
+        if (!entry) {
+          entry = indexBody(body, win);
+          cache?.set(body, entry);
+        }
+        const { text, nodes } = entry;
         pattern.lastIndex = 0;
         let firstIndex = 0;
         let lastIndex = 0;
@@ -342,8 +452,8 @@ var require_bilingual_reading_search = __commonJS({
         const input = bar.appendChild(doc.createElement("input"));
         input.className = "lacan-bilingual-search-input";
         input.type = "search";
-        input.placeholder = "查找中法正文…";
-        input.setAttribute("aria-label", "查找中法正文");
+        input.placeholder = "查找双语正文…";
+        input.setAttribute("aria-label", "查找双语正文");
         input.setAttribute("spellcheck", "false");
         const count = bar.appendChild(doc.createElement("span"));
         count.className = "lacan-bilingual-search-count";
@@ -386,6 +496,7 @@ var require_bilingual_reading_search = __commonJS({
         const Observer = doc.defaultView?.MutationObserver;
         if (Observer) {
           this.observer = new Observer(() => {
+            this.indexedBodies = null;
             clearTimeout(this.refreshTimer);
             this.refreshTimer = setTimeout(() => this.refresh(), 80);
           });
@@ -407,13 +518,15 @@ var require_bilingual_reading_search = __commonJS({
         this.input.select();
       }
       clearMatches() {
+        this.indexedBodies = null;
         this.matches = [];
         this.paint();
       }
       refresh({ scroll = false } = {}) {
         clearTimeout(this.refreshTimer);
         if (!this.isOpen) return;
-        this.matches = findTextRanges(this.view.contentRoot(), this.input.value);
+        if (this.observer && this.view.freudLanes) this.indexedBodies ??= /* @__PURE__ */ new WeakMap();
+        this.matches = findTextRanges(this.view.contentRoot(), this.input.value, this.indexedBodies);
         this.index = Math.min(this.index, Math.max(0, this.matches.length - 1));
         this.paint();
         if (scroll) this.scrollToMatch();
@@ -564,7 +677,7 @@ var require_bilingual_reading_view = __commonJS({
     var { captureBilingualReadingPosition, restoreBilingualReadingPosition } = require_reading_position();
     var LACAN_BILINGUAL_VIEW_TYPE2 = "lacan-bilingual-reading";
     var FOOTNOTE_DEFINITION_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\n(?:[ \t]*\n)*(?: {2,}|\t)[^\n]*)*/gm;
-    function pairBilingualBlocks(originalBlocks, translationBlocks, preserveOrder = false) {
+    function pairBilingualBlocks(originalBlocks, translationBlocks, preserveOrder = false, originalLabel = "法语原文") {
       const nodes = [
         ...originalBlocks.map((block) => ({ block, language: "original" })),
         ...translationBlocks.map((block) => ({ block, language: "translation" }))
@@ -582,7 +695,7 @@ var require_bilingual_reading_view = __commonJS({
       nodes.forEach(({ block, language }, index) => {
         for (const id of block.ids) {
           if (seenPerLanguage[language].has(id)) {
-            throw new Error(`分段 ID ${id} 在${language === "original" ? "法语原文" : "中文译文"}中出现多次。`);
+            throw new Error(`分段 ID ${id} 在${language === "original" ? originalLabel : "中文译文"}中出现多次。`);
           }
           seenPerLanguage[language].add(id);
           if (byId.has(id)) {
@@ -643,6 +756,12 @@ ${appended.join("\n\n")}`;
       }
       return markdown.replace(/\[\^([^\]\n]+)\]/g, (_, id) => `[^${namespace}-${id}]`);
     }
+    function plainParagraph(markdown) {
+      return !/[\r\n\x60*_#<>$~|^\\&=\[\]@%]|:\/\/|\bwww\.|^(?:[-+]|\d+[.)]\s)/i.test(markdown);
+    }
+    function segmentKey(value) {
+      return String(value || "").trim().replace(/^#?\^?/, "").toLowerCase();
+    }
     var LacanBilingualReadingView2 = class extends FileView {
       constructor(leaf, plugin) {
         super(leaf);
@@ -651,6 +770,10 @@ ${appended.join("\n\n")}`;
         this.sourcePath = "";
         this.savedScrollTop = 0;
         this.pendingReadingPosition = null;
+        this.originalLanguage = "fr";
+        this.originalLabel = "法语原文";
+        this.freudLanes = null;
+        this.lastJump = null;
         this.renderToken = 0;
         this.markdownComponents = /* @__PURE__ */ new Set();
         this.refreshTimer = null;
@@ -700,13 +823,64 @@ ${appended.join("\n\n")}`;
         };
       }
       getReadingPosition() {
-        return captureBilingualReadingPosition(this.contentRoot());
+        const root = this.contentRoot();
+        if (this.lastJump && this.lastJump.scrollTop === root?.scrollTop) return this.lastJump.position;
+        return captureBilingualReadingPosition(root);
+      }
+      scrollToSegment(segmentId, language = "translation", segmentIds = []) {
+        const root = this.contentRoot();
+        const id = segmentKey(segmentId);
+        if (!root || !id || this.closed) return false;
+        if (!this.freudLanes) {
+          return restoreBilingualReadingPosition(root, { segmentId: id, segmentIds, language });
+        }
+        const { original, translation } = this.freudLanes;
+        const preferred = language === "original" ? original : translation;
+        const other = preferred === translation ? original : translation;
+        const ids = [id, ...Array.isArray(segmentIds) ? segmentIds.map(segmentKey) : []];
+        const lane = ids.map((key) => preferred.get(key)).find(Boolean) || ids.map((key) => other.get(key)).find(Boolean);
+        const rect = lane?.getBoundingClientRect?.();
+        if (!rect?.height) return false;
+        if (id.endsWith("-title")) root.scrollTop = 0;
+        else root.scrollTop += rect.top - root.getBoundingClientRect().top;
+        this.lastJump = {
+          scrollTop: root.scrollTop,
+          position: {
+            segmentId: lane.dataset.segmentId,
+            segmentIds: lane.dataset.segmentIds.split(" "),
+            language: lane.dataset.language
+          }
+        };
+        return true;
+      }
+      followFreudNote(event) {
+        const link = event.target?.closest?.("a");
+        const lane = link?.closest?.(".lacan-bilingual-language");
+        if (!lane) return;
+        const ref = [link.getAttribute("data-href"), link.getAttribute("href")].find((value) => value?.startsWith("#"));
+        if (!ref || !this.scrollToSegment(ref, lane.dataset.language)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      restorePendingPosition() {
+        const position = this.pendingReadingPosition;
+        if (position && this.scrollToSegment(position.segmentId, position.language, position.segmentIds)) {
+          this.pendingReadingPosition = null;
+        }
+      }
+      onResize() {
+        super.onResize?.();
+        if (this.freudLanes && this.committedToken === this.renderToken) this.restorePendingPosition();
       }
       async setState(state = {}, result) {
         const candidate = String(state.sourcePath || state.file || "").replace(/\\/g, "/");
-        this.sourcePath = bilingualPaths2(candidate) ? normalizePath2(candidate) : "";
+        const paths = bilingualPaths2(candidate);
+        this.sourcePath = paths ? normalizePath2(candidate) : "";
         this.savedScrollTop = Math.max(0, Number(state.scrollTop) || 0);
-        this.pendingReadingPosition = state.readingPosition || null;
+        this.pendingReadingPosition = state.readingPosition || (state.segmentId ? {
+          segmentId: state.segmentId,
+          language: this.sourcePath === paths?.originalPath ? "original" : "translation"
+        } : null);
         const previousFile = this.file;
         await super.setState({ ...state, file: this.sourcePath }, result || {});
         if (this.file === previousFile || !this.file) {
@@ -770,6 +944,8 @@ ${appended.join("\n\n")}`;
         return bilingualPaths2(this.sourcePath);
       }
       unloadMarkdown() {
+        this.freudLanes = null;
+        this.lastJump = null;
         for (const component of this.markdownComponents) {
           component.unload();
         }
@@ -787,7 +963,12 @@ ${appended.join("\n\n")}`;
         const token = ++this.renderToken;
         const paths = this.lessonPaths();
         const stagingEl = rootEl.ownerDocument.createElement("div");
-        const rendered = { markdownComponents: /* @__PURE__ */ new Set(), isLesson: paths?.isLesson };
+        const rendered = {
+          markdownComponents: /* @__PURE__ */ new Set(),
+          isLesson: paths?.isLesson,
+          originalLabel: "法语原文",
+          originalLanguage: "fr"
+        };
         let committed = false;
         try {
           const data = await readBilingualText2(this.plugin.app.vault, paths);
@@ -799,22 +980,48 @@ ${appended.join("\n\n")}`;
             return;
           }
           if (!data) {
-            stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "请从成对的法语原文或中文译文打开双语阅读。" });
+            stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "请从成对的原文或中文译文打开双语阅读。" });
           } else {
             const { originalText, translationText, originals, translations, wholeText } = data;
+            if (data.isFreud) {
+              rendered.originalLanguage = data.originalLanguage;
+              rendered.originalLabel = data.originalLabel;
+              rendered.freudLanes = { original: /* @__PURE__ */ new Map(), translation: /* @__PURE__ */ new Map() };
+            }
             if (!wholeText) {
               const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
               const title = [originalText, translationText].flatMap((text) => String(text).match(/^#\s+(.+)$/m)?.[1] || [])[0] || this.sourcePath.split("/").pop().replace(/\.md$/i, "");
-              headerEl.createEl("h1", { text: title });
+              const titleNote = data.isFreud && title.match(/\[([^\]]+)\]\((#freud-[\w-]+)\)|<a href="(#freud-[\w-]+)">([^<]+)<\/a>/);
+              const heading = headerEl.createEl("h1", { text: titleNote ? title.slice(0, titleNote.index) : title });
+              if (titleNote) {
+                const href = titleNote[2] || titleNote[3];
+                const link = heading.createEl("a", { text: titleNote[1] || titleNote[4], attr: { href } });
+                link.addEventListener("click", (event) => {
+                  if (this.scrollToSegment(href, "original")) event.preventDefault();
+                });
+                const suffix = title.slice(titleNote.index + titleNote[0].length);
+                if (suffix) heading.createSpan({ text: suffix });
+              }
             }
-            const pairs = wholeText ? [{ originals, translations }] : pairBilingualBlocks(originals, translations, !paths.isLesson);
+            const pairs = wholeText ? [{ originals, translations }] : pairBilingualBlocks(originals, translations, !paths.isLesson, rendered.originalLabel);
             const originalDefinitions = collectFootnoteDefinitions(originalText);
             const translationDefinitions = collectFootnoteDefinitions(translationText);
             if (!pairs.length) {
               stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "没有找到可供双语阅读的分段。" });
             }
             const pairsEl = stagingEl.createDiv({ cls: "lacan-bilingual-pairs" });
+            if (rendered.freudLanes) {
+              pairsEl.dataset.lctFreud = "true";
+              pairsEl.addEventListener("click", (event) => this.followFreudNote(event), true);
+            }
+            rendered.largeVolume = data.isFreud && pairs.length >= 250;
+            let lastYield = Date.now();
             for (const pair of pairs) {
+              if (rendered.largeVolume && Date.now() - lastYield >= 16) {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                if (this.closed || token !== this.renderToken) return;
+                lastYield = Date.now();
+              }
               const pairEl = pairsEl.createEl("section", { cls: "lacan-bilingual-pair" });
               if (pair.ids) pairEl.dataset.segmentId = pair.ids[0];
               for (const [language, blocks, text, sourcePath, definitions] of [
@@ -822,8 +1029,8 @@ ${appended.join("\n\n")}`;
                 ["translation", pair.translations, translationText, paths.translationPath, translationDefinitions]
               ]) {
                 if (!blocks.length) {
-                  const laneEl = pairEl.createDiv({ cls: `lacan-bilingual-language is-${language}`, attr: { lang: language === "original" ? "fr" : "zh" } });
-                  laneEl.createDiv({ cls: "lacan-bilingual-empty", text: language === "original" ? "[没有对应法语原文]" : "[没有对应中文译文]" });
+                  const laneEl = pairEl.createDiv({ cls: `lacan-bilingual-language is-${language}`, attr: { lang: language === "original" ? rendered.originalLanguage : "zh" } });
+                  laneEl.createDiv({ cls: "lacan-bilingual-empty", text: language === "original" ? `[没有对应${rendered.originalLabel}]` : "[没有对应中文译文]" });
                 }
                 for (const block of blocks) {
                   await this.renderBlock(pairEl, language, block, text, sourcePath, rendered, definitions);
@@ -843,13 +1050,17 @@ ${appended.join("\n\n")}`;
           this.readingSearch?.clearMatches();
           this.unloadMarkdown();
           rootEl.addClass("lacan-bilingual-view");
+          if (rendered.freudLanes) rootEl.dataset.lctFreud = "true";
+          else delete rootEl.dataset.lctFreud;
           rootEl.replaceChildren(...stagingEl.childNodes);
+          this.originalLabel = rendered.originalLabel;
+          this.originalLanguage = rendered.originalLanguage;
+          this.freudLanes = rendered.freudLanes || null;
           this.markdownComponents = rendered.markdownComponents;
+          this.committedToken = token;
           committed = true;
           rootEl.scrollTop = scrollTop;
-          if (this.pendingReadingPosition && restoreBilingualReadingPosition(rootEl, this.pendingReadingPosition)) {
-            this.pendingReadingPosition = null;
-          }
+          this.restorePendingPosition();
           this.savedScrollTop = rootEl.scrollTop;
           this.readingSearch?.refresh();
         } catch (error) {
@@ -864,28 +1075,44 @@ ${appended.join("\n\n")}`;
       }
       async renderBlock(pairEl, language, block, fileText, sourcePath, rendered, definitions) {
         const isOriginal = language === "original";
-        const laneEl = pairEl.createDiv({ cls: `lacan-bilingual-language is-${language}`, attr: { lang: isOriginal ? "fr" : "zh" } });
+        const code = isOriginal ? block.originalLanguage || rendered.originalLanguage : "zh";
+        const label = isOriginal ? block.originalLabel || rendered.originalLabel : "中文译文";
+        const laneEl = pairEl.createDiv({ cls: `lacan-bilingual-language is-${language}`, attr: { lang: code } });
         if (block.primaryId) {
           laneEl.dataset.segmentId = block.primaryId;
           laneEl.dataset.segmentIds = block.ids.join(" ");
+          if (rendered.freudLanes) {
+            for (const id of block.ids) rendered.freudLanes[language].set(segmentKey(id), laneEl);
+          }
         }
         laneEl.dataset.language = language;
         const headerEl = laneEl.createDiv({ cls: "lacan-bilingual-language-header" });
-        headerEl.createSpan({ cls: "lacan-bilingual-language-label", text: isOriginal ? "法语原文" : "中文译文" });
-        if (this.plugin.settings.segmentAiEnabled && rendered.isLesson) {
+        headerEl.createSpan({ cls: "lacan-bilingual-language-label", text: label });
+        if (rendered.freudLanes && block.primaryId) {
+          headerEl.createSpan({ cls: "lct-freud-id", text: block.primaryId });
+        }
+        if (rendered.freudLanes && block.noteHead && block.noteAnchor) {
+          headerEl.createEl("a", { text: "返回正文", attr: { href: `#${block.noteAnchor}` } });
+        }
+        if (!rendered.freudLanes && this.plugin.settings.segmentAiEnabled && rendered.isLesson) {
           headerEl.appendChild(this.plugin.createSegmentAiPreviewControl(sourcePath, block.primaryId));
         }
         const bodyEl = laneEl.createDiv({ cls: "lacan-bilingual-content markdown-rendered" });
-        if (!isOriginal && block.primaryId) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
-        const markdown = blockReadingMarkdown(block, fileText, `${isOriginal ? "fr" : "zh"}-${block.primaryId || "document"}`, definitions);
+        if (!rendered.freudLanes && !isOriginal && block.primaryId) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
+        const markdown = blockReadingMarkdown(block, fileText, `${code}-${block.primaryId || "document"}`, definitions);
         if (!markdown) {
           bodyEl.createDiv({ cls: "lacan-bilingual-empty", text: !isOriginal && /<!--\s*untranslated\s*-->/i.test(block.markdown) ? "[该段尚未翻译]" : "[该段暂无正文]" });
-          return;
+        } else if (rendered.largeVolume && plainParagraph(markdown)) {
+          bodyEl.createEl("p", { text: markdown });
+        } else {
+          const component = new Component2();
+          component.load();
+          rendered.markdownComponents.add(component);
+          await MarkdownRenderer.render(this.plugin.app, markdown, bodyEl, sourcePath, component);
         }
-        const component = new Component2();
-        component.load();
-        rendered.markdownComponents.add(component);
-        await MarkdownRenderer.render(this.plugin.app, markdown, bodyEl, sourcePath, component);
+        if (rendered.freudLanes && !isOriginal && block.primaryId) {
+          this.plugin.renderLacanBacklinks?.(laneEl, block.primaryId);
+        }
         if (!isOriginal && !rendered.isLesson) {
           for (const anchor of bodyEl.querySelectorAll?.("a[id]:empty") || []) {
             if (block.ids?.includes(anchor.id)) anchor.removeAttribute("id");
@@ -898,6 +1125,219 @@ ${appended.join("\n\n")}`;
       LacanBilingualReadingView: LacanBilingualReadingView2,
       pairBilingualBlocks,
       blockReadingMarkdown
+    };
+  }
+});
+
+// src/freud-reading.js
+var require_freud_reading = __commonJS({
+  "src/freud-reading.js"(exports2, module2) {
+    var { bilingualPaths: bilingualPaths2, freudParser: freudParser2 } = require_bilingual_text();
+    var FREUD_ID = /^(?:freud-(?:\d{2}|nb)-\d{2}|gw-(?:ed|bib)-\d{2})-\d{4}$/;
+    var LACAN_ID = /^s\d+[a-z]?-\d{2}-\d{4}$/;
+    var LACAN_VAULT = "Lacan-Chinese-Translation-Project";
+    var FREUD_VAULT = "Freud-Chinese-Translation-Project";
+    var INDEX_PATH = "references/lacan.json";
+    var PROTOCOL = "lct-segment";
+    function segmentUri(id) {
+      const vault = FREUD_ID.test(id) ? FREUD_VAULT : LACAN_ID.test(id) ? LACAN_VAULT : null;
+      if (!vault) throw new Error("无法识别分段 ID");
+      return "obsidian://" + PROTOCOL + "?vault=" + vault + "&id=" + id;
+    }
+    function readBacklinks(text) {
+      const data = JSON.parse(text);
+      if (data?.version !== 1 || !data.backlinks || Array.isArray(data.backlinks) || typeof data.backlinks !== "object") throw new Error("拉康引用索引格式有误");
+      const links = /* @__PURE__ */ new Map();
+      for (const [id, rows] of Object.entries(data.backlinks)) {
+        const seen = /* @__PURE__ */ new Set();
+        if (!FREUD_ID.test(id) || !Array.isArray(rows)) throw new Error("无效的弗洛伊德段号");
+        for (const row of rows) {
+          if (!LACAN_ID.test(row?.id) || typeof row.id !== "string" || seen.has(row.id) || typeof row.label !== "string" || typeof row.topic !== "string" || row.preview !== void 0 && typeof row.preview !== "string") {
+            throw new Error("拉康引用索引有误 " + id);
+          }
+          seen.add(row.id);
+        }
+        if (rows.length) links.set(id, rows);
+      }
+      return links;
+    }
+    function renderBacklinks(host, id, links) {
+      const rows = links?.get(id);
+      if (!rows?.length || host.querySelector?.(`[data-lct-backlinks="${id}"]`)) return;
+      const details = host.createEl("details", { cls: "lct-backlinks" });
+      details.dataset.lctBacklinks = id;
+      details.open = rows.length <= 3;
+      details.createEl("summary", { text: "拉康研讨班引用（" + rows.length + "）" });
+      const list = details.createEl("ul");
+      for (const ref of rows) {
+        const item = list.createEl("li");
+        const title = ref.preview ? ref.id + "\n" + ref.preview : ref.id;
+        item.createEl("a", { text: ref.label, attr: { href: segmentUri(ref.id), title } });
+        item.createSpan({ text: " · " + ref.topic });
+      }
+      return details;
+    }
+    function findFreudPath(vault, id, language = "translation") {
+      if (!FREUD_ID.test(id)) return null;
+      const [kind, volume, work] = id.split("-");
+      const prefix = kind === "gw" ? "appendices/" + (volume === "bib" ? "bibliography/" : "") + "translation/GW-" + work + "-" : (volume === "nb" ? "supplement/19" : "texts/" + volume) + "_GW-";
+      const candidates = vault.getMarkdownFiles().filter(({ path }) => path.startsWith(prefix) && (kind === "gw" || path.includes("/translation/" + work + "-")) && bilingualPaths2(path)?.isFreud);
+      if (candidates.length !== 1) return null;
+      const paths = bilingualPaths2(candidates[0].path);
+      return language === "original" ? paths.originalPath : paths.translationPath;
+    }
+    async function openFreudSegment(plugin, id, language = "translation") {
+      const { vault, workspace } = plugin.app;
+      const active = workspace.activeLeaf;
+      const view = active?.view;
+      if (view?.freudLanes && view.scrollToSegment?.(id, language)) return;
+      const path = findFreudPath(vault, id, language);
+      const file = path && vault.getAbstractFileByPath(path);
+      if (!file) throw new Error("未找到对应的弗洛伊德作品 " + id);
+      const text = await vault.cachedRead(file);
+      const blocks = freudParser2.parse(text, path);
+      const matches = blocks.filter((block) => block.ids.includes(id));
+      if (matches.length !== 1) throw new Error("未找到分段或段号不唯一 " + id);
+      if (workspace.activeLeaf !== active || active?.view !== view) return;
+      const type = "lacan-bilingual-reading";
+      const leaf = workspace.getLeavesOfType(type).find((item) => {
+        const pair = item.view?.lessonPaths?.();
+        return pair && [pair.translationPath, pair.originalPath].includes(path);
+      }) || workspace.getLeaf(false);
+      await leaf.setViewState({ type, active: true, state: {
+        sourcePath: path,
+        readingPosition: { segmentId: matches[0].primaryId, language }
+      } });
+    }
+    function freudLinkTarget(element) {
+      const href = element?.getAttribute?.("data-href") || element?.getAttribute?.("href") || "";
+      if (typeof href !== "string" || /^(?:[a-z]+:|\/\/)/i.test(href)) return null;
+      const hash = href.lastIndexOf("#");
+      if (hash < 0) return null;
+      const id = href.slice(hash + 1).replace(/^\^/, "").toLowerCase();
+      if (!FREUD_ID.test(id)) return null;
+      const path = href.slice(0, hash);
+      const original = /\/original\//.test(path) || /appendices\//.test(path) && !/\/translation\//.test(path) || !path.includes("/") && element.closest?.("[data-lct-freud-language]")?.dataset.lctFreudLanguage === "original";
+      return { id, language: original ? "original" : "translation" };
+    }
+    function decorateSeminarReferences(element) {
+      for (const a of element.querySelectorAll?.('a[href^="obsidian://open?"]') || []) {
+        const url = new URL(a.getAttribute("href"));
+        if (url.searchParams.get("vault") !== FREUD_VAULT) continue;
+        const source = url.searchParams.get("file") || "";
+        const id = (url.hash || source.slice(source.lastIndexOf("#"))).replace(/^#\^?/, "");
+        if (!FREUD_ID.test(id)) continue;
+        a.setAttribute("href", segmentUri(id));
+        if (a.hasAttribute?.("data-href")) a.setAttribute("data-href", segmentUri(id));
+      }
+    }
+    var previewIndexes = /* @__PURE__ */ new Map();
+    function previewIndex(path, text) {
+      const cached = previewIndexes.get(path);
+      if (cached?.text === text) return cached;
+      const lines = text.split(/\r?\n/);
+      const blocks = freudParser2.parse(text, path);
+      const locations = /* @__PURE__ */ new Map();
+      const seen = /* @__PURE__ */ new Set();
+      const ambiguous = /* @__PURE__ */ new Set();
+      for (const { primaryId, bodyLine } of blocks) {
+        if (seen.has(primaryId)) ambiguous.add(primaryId);
+        seen.add(primaryId);
+        if (!Number.isInteger(bodyLine)) continue;
+        locations.set(bodyLine, { id: primaryId, source: lines[bodyLine] });
+      }
+      const index = { text, locations, ambiguous, length: lines.length };
+      previewIndexes.delete(path);
+      previewIndexes.set(path, index);
+      if (previewIndexes.size > 4) previewIndexes.delete(previewIndexes.keys().next().value);
+      return index;
+    }
+    function paragraphKey(text) {
+      return text.replace(/<!--.*?-->|<[^>]*>/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\^(?:freud|gw-bib|gw-ed)-[\w-]+\s*$/, "").normalize("NFKC").replace(/[^\p{L}\p{N}]/gu, "").slice(0, 96);
+    }
+    async function decorateFreudPreview(plugin, element, context) {
+      const path = context.sourcePath;
+      if (element.dataset) {
+        element.dataset.lctFreudLanguage = bilingualPaths2(path)?.originalPath === path ? "original" : "translation";
+      }
+      if (!plugin.lacanBacklinks?.size) return;
+      let info = context.getSectionInfo?.(element);
+      for (let frame = 0; info?.text === "" && frame < 3; frame++) {
+        await plugin.nextAnimationFrame();
+        const current = context.getSectionInfo(element);
+        if (!current || path !== context.sourcePath || current.lineStart !== info.lineStart || current.lineEnd !== info.lineEnd) return;
+        info = current;
+      }
+      if (!info?.text || !Number.isInteger(info.lineStart) || !Number.isInteger(info.lineEnd) || info.lineStart < 0 || info.lineEnd < info.lineStart) return;
+      const index = previewIndex(path, info.text);
+      if (info.lineEnd > index.length) return;
+      const rows = [];
+      for (let line = info.lineStart; line <= info.lineEnd; line++) {
+        const row = index.locations.get(line);
+        if (row) rows.push(row);
+      }
+      const linked = rows.filter(({ id }) => !index.ambiguous.has(id) && plugin.lacanBacklinks.has(id));
+      if (!linked.length) return;
+      if (rows.length === 1) {
+        plugin.renderLacanBacklinks(element, linked[0].id);
+        return;
+      }
+      const paragraphs = Array.from(element.querySelectorAll("p, h1, h2, h3, h4, h5, h6"));
+      const keys = rows.map((row) => paragraphKey(row.source));
+      for (const { id, source } of linked) {
+        const key = paragraphKey(source);
+        if (!key || keys.filter((value) => value === key).length !== 1) continue;
+        const hits = paragraphs.filter((p) => paragraphKey(p.textContent) === key);
+        if (hits.length !== 1) continue;
+        const details = plugin.renderLacanBacklinks(element, id);
+        if (details) hits[0].after(details);
+      }
+    }
+    function showSegmentDialog(plugin, Obsidian2) {
+      const dialog = new Obsidian2.Modal(plugin.app);
+      dialog.titleEl.setText("定位到分段 ID");
+      const input = dialog.contentEl.createEl("input", {
+        cls: "lct-segment-input",
+        attr: { type: "text", placeholder: plugin.freudVault ? "freud-02-01-0295" : "s1-01-0005" }
+      });
+      const go = () => {
+        const value = input.value.trim().split("#").pop().replace(/^\^/, "").toLowerCase();
+        if (!FREUD_ID.test(value) && !LACAN_ID.test(value)) {
+          new Obsidian2.Notice("请输入完整的分段 ID");
+          return;
+        }
+        const vault = plugin.app.vault.getName();
+        if (vault === FREUD_VAULT && LACAN_ID.test(value) || vault === LACAN_VAULT && FREUD_ID.test(value)) {
+          const link = input.ownerDocument.createElement("a");
+          link.href = segmentUri(value);
+          link.click();
+        } else {
+          void plugin.runWithNotice(() => plugin.openCrossReference(value), "定位分段失败");
+        }
+        dialog.close();
+      };
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing) go();
+      });
+      dialog.contentEl.createEl("button", { text: "定位", cls: "mod-cta" }).addEventListener("click", go);
+      dialog.open();
+      input.focus();
+    }
+    module2.exports = {
+      FREUD_ID,
+      LACAN_ID,
+      FREUD_VAULT,
+      INDEX_PATH,
+      PROTOCOL,
+      segmentUri,
+      readBacklinks,
+      renderBacklinks,
+      openFreudSegment,
+      findFreudPath,
+      freudLinkTarget,
+      decorateSeminarReferences,
+      decorateFreudPreview,
+      showSegmentDialog
     };
   }
 });
@@ -13603,7 +14043,8 @@ var {
   LACAN_BILINGUAL_VIEW_TYPE,
   LacanBilingualReadingView
 } = require_bilingual_reading_view();
-var { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser } = require_bilingual_text();
+var { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser, freudParser } = require_bilingual_text();
+var freud = require_freud_reading();
 var { captureMarkdownReadingPosition } = require_reading_position();
 var { FrenchDictionaryService } = require_french_dictionary_service();
 var { FrenchLookupPopup } = require_french_lookup_popup();
@@ -13892,12 +14333,14 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.segmentAiSkillDiscoveryPromise = null;
     this.segmentAiEphemeralPersistTimer = null;
     this.registerView?.(
-      LACAN_INTERPRETATION_VIEW_TYPE,
-      (leaf) => new LacanInterpretationView(leaf, this)
-    );
-    this.registerView?.(
       LACAN_BILINGUAL_VIEW_TYPE,
       (leaf) => new LacanBilingualReadingView(leaf, this)
+    );
+    await this.registerFreudReading();
+    if (this.freudVault) return;
+    this.registerView?.(
+      LACAN_INTERPRETATION_VIEW_TYPE,
+      (leaf) => new LacanInterpretationView(leaf, this)
     );
     this.initializeSegmentAi();
     this.initializeFrenchLookup();
@@ -14024,6 +14467,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
   }
   onunload() {
+    this.indexReadToken = null;
     for (const controller of this.readingLinkDocuments?.values() || []) controller.abort();
     this.readingLinkDocuments?.clear();
     if (this.projectGraphViews) {
@@ -14637,6 +15081,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
   inlineTranslationParser(sourcePath) {
     const paths = bilingualPaths(sourcePath);
+    if (paths?.isFreud) throw new Error("弗洛伊德全集双语阅读为只读模式。");
     if (!paths || paths.translationPath !== sourcePath) throw new Error("只能编辑中文译文。");
     if (paths.isLesson) return void 0;
     if (!(this.app.vault.getAbstractFileByPath(paths.originalPath) instanceof TFile)) {
@@ -14710,7 +15155,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return this.translationInlineEditor.open(options);
   }
   bindTranslationBlockEditing(bodyEl, sourcePath, segmentId) {
-    if (bilingualPaths(sourcePath)?.translationPath !== sourcePath) return;
+    const pair = bilingualPaths(sourcePath);
+    if (pair?.isFreud || pair?.translationPath !== sourcePath) return;
     bodyEl.addClass("lacan-translation-editable");
     bodyEl.setAttribute("title", "双击编辑整段中文译文、注释和笔记");
     bodyEl.addEventListener("dblclick", (event) => {
@@ -14886,6 +15332,85 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
     this.refreshBilingualReadingViews();
   }
+  async registerFreudReading() {
+    const { vault, workspace } = this.app;
+    const index = freud.INDEX_PATH;
+    this.freudVault = vault.getName?.() === freud.FREUD_VAULT || !!vault.getAbstractFileByPath?.("texts/02_GW-II-III_1900-1901") || !!await vault.adapter?.exists?.(index);
+    this.lacanBacklinks = /* @__PURE__ */ new Map();
+    this.registerObsidianProtocolHandler?.(freud.PROTOCOL, ({ id, vault: target }) => {
+      if (target && target !== vault.getName()) return;
+      if (!freud.FREUD_ID.test(id) && !freud.LACAN_ID.test(id)) return;
+      workspace.onLayoutReady(() => void this.runWithNotice(
+        () => this.openCrossReference(id),
+        "打开跨库段落失败"
+      ));
+    });
+    this.addCommand({
+      id: "go-to-segment-id",
+      name: "定位到分段 ID",
+      callback: () => freud.showSegmentDialog(this, Obsidian)
+    });
+    this.registerMarkdownPostProcessor((element, context) => {
+      if (element.closest?.(".cm-editor, .markdown-source-view")) return;
+      const pair = bilingualPaths(context.sourcePath);
+      if (pair?.isLesson) freud.decorateSeminarReferences(element);
+      if (pair?.isFreud && !element.closest?.(".lacan-bilingual-content, .lacan-bilingual-language")) {
+        return freud.decorateFreudPreview(this, element, context);
+      }
+    });
+    if (!this.freudVault) return;
+    const reloadIndex = async () => {
+      const token = this.indexReadToken = {};
+      const entries = await vault.adapter.exists(index) ? freud.readBacklinks(await vault.adapter.read(index)) : /* @__PURE__ */ new Map();
+      if (this.indexReadToken !== token) return;
+      this.lacanBacklinks = entries;
+    };
+    await this.runWithNotice(reloadIndex, "加载拉康引用索引失败");
+    this.registerReadingLinkEvents();
+    for (const name of ["active-leaf-change", "layout-change", "file-open"]) {
+      this.registerEvent(workspace.on(name, () => this.scheduleReadingToolbarRender()));
+    }
+    for (const name of ["create", "modify", "rename", "delete"]) {
+      this.registerEvent(vault.on(name, (file, oldPath) => {
+        if (file?.path === index || oldPath === index) {
+          void this.runWithNotice(async () => {
+            await reloadIndex();
+            this.refreshBilingualReadingViews();
+            for (const { view } of workspace.getLeavesOfType("markdown")) {
+              if (bilingualPaths(view.file?.path)?.isFreud) view.previewMode?.rerender?.(true);
+            }
+          }, "更新拉康引用索引失败");
+        }
+        if (bilingualPaths(file?.path)?.isFreud) this.scheduleReadingToolbarRender();
+      }));
+    }
+    workspace.onLayoutReady(() => this.scheduleReadingToolbarRender());
+  }
+  async openCrossReference(id) {
+    if (freud.FREUD_ID.test(id)) return freud.openFreudSegment(this, id);
+    if (!freud.LACAN_ID.test(id)) throw new Error("无效的研讨班段号");
+    const file = this.findSegmentLessonFileForIdMatch(id.match(SEGMENT_ID_LINK_RE));
+    if (!file) throw new Error("找不到研讨班课文 " + id);
+    const { workspace, vault } = this.app;
+    const active = workspace.activeLeaf;
+    const text = await vault.cachedRead(file);
+    if (!this.findSegmentLocation(text, id)) throw new Error("课文中没有对应段落 " + id);
+    if (workspace.activeLeaf !== active) return;
+    const language = this.isOriginalLessonPath(file.path) ? "original" : "translation";
+    const type = LACAN_BILINGUAL_VIEW_TYPE;
+    const leaf = workspace.getLeavesOfType(type).find(
+      ({ view }) => view.lessonPaths?.()?.translationPath === file.path || view.sourcePath === file.path
+    ) || workspace.getLeaf(false);
+    if (leaf === active && leaf.view?.getViewType?.() === type && leaf.view.scrollToSegment?.(id, language)) return;
+    await leaf.setViewState({
+      type,
+      active: true,
+      state: { sourcePath: file.path, readingPosition: { segmentId: id, language } }
+    });
+  }
+  renderLacanBacklinks(host, id) {
+    return freud.renderBacklinks(host, id, this.lacanBacklinks);
+  }
   refreshBilingualReadingViews() {
     for (const leaf of this.app.workspace.getLeavesOfType?.(LACAN_BILINGUAL_VIEW_TYPE) || []) {
       void leaf.view?.render?.();
@@ -14894,12 +15419,12 @@ module.exports = class LacanTranslationHelper extends Plugin {
   async openBilingualReading(sourcePath, sourceLeaf = this.app.workspace.activeLeaf) {
     const path = normalizePath(sourcePath || "");
     const paths = bilingualPaths(path);
-    if (!paths) throw new Error("双语阅读仅适用于文本目录中的法语原文和中文译文。");
+    if (!paths) throw new Error("双语阅读仅适用于项目的原文和中文译文。");
     const leaf = sourceLeaf || this.app.workspace.getLeaf(false);
     const view = leaf.view;
     if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) return;
     const data = paths.isLesson ? null : await readBilingualText(this.app.vault, paths);
-    if (!paths.isLesson && !data) throw new Error("未找到可对照的同名法语原文和中文译文。");
+    if (!paths.isLesson && !data) throw new Error("未找到可对照的同名原文和中文译文。");
     const readingPosition = await this.captureReadingPosition(view, path, data);
     if (leaf.view !== view || view?.file && view.file.path !== path) return;
     await leaf.setViewState({
@@ -14922,7 +15447,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const file = this.app.vault.getAbstractFileByPath(sourcePath);
     if (file?.extension?.toLowerCase() !== "md") return null;
     const text = await this.app.vault.cachedRead(file);
-    const blocks = (paths.isLesson ? new SegmentParser() : textParser).parse(text, sourcePath);
+    const blocks = (paths.isLesson ? new SegmentParser() : paths.isFreud ? freudParser : textParser).parse(text, sourcePath);
     return captureMarkdownReadingPosition(view, blocks, language);
   }
   async openMonolingualReading(sourceView, targetPath, options = {}) {
@@ -14933,7 +15458,12 @@ module.exports = class LacanTranslationHelper extends Plugin {
     if (position) {
       const text = await this.app.vault.cachedRead(file);
       const ids = /* @__PURE__ */ new Set([position.segmentId, ...position.segmentIds || []]);
-      if (bilingualPaths(targetPath)?.isLesson) {
+      const target = bilingualPaths(targetPath);
+      if (target?.isFreud) {
+        const blocks = freudParser.parse(text, targetPath);
+        const selected = blocks.find((block) => block.primaryId === position.segmentId) || blocks.find((block) => block.ids.some((id) => ids.has(id)));
+        if (selected) location = { line: selected.bodyLine ?? selected.startLine };
+      } else if (target?.isLesson) {
         for (const id of ids) {
           location = this.findSegmentLocation(text, id);
           if (location) break;
@@ -14955,7 +15485,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const paths = view.lessonPaths();
     if (!paths) return;
     const menu = new Obsidian.Menu();
-    for (const [label, path] of [["中文", paths.translationPath], ["法语", paths.originalPath]]) {
+    const language = paths.isFreud ? view.originalLabel?.replace(/原文$/, "") || "原文" : "法语";
+    for (const [label, path] of [["中文", paths.translationPath], [language, paths.originalPath]]) {
       menu.addItem((item) => item.setTitle(label).setDisabled(!this.app.vault.getAbstractFileByPath(path)).onClick(() => this.runWithNotice(() => view.openMonolingual(path), "语言切换失败")));
     }
     const rect = button.getBoundingClientRect();
@@ -15808,14 +16339,21 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
   }
   renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf) {
     toolbarEl.empty();
-    if (bilingualPaths(sourcePath)) {
+    const pair = bilingualPaths(sourcePath);
+    if (pair) {
       const bilingualButton = toolbarEl.createEl("button", {
         cls: "lacan-compare-button lacan-bilingual-button",
         text: "双语阅读"
       });
       bilingualButton.type = "button";
       const isBilingual = sourceLeaf?.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE;
-      bilingualButton.setAttribute("aria-label", isBilingual ? "双语阅读：切换为中文或法语" : "双语阅读：法语原文在上，中文翻译在下");
+      const original = pair.isFreud ? "原文" : "法语原文";
+      bilingualButton.setAttribute("aria-label", isBilingual ? pair.isFreud ? "双语阅读：切换为中文或原文" : "双语阅读：切换为中文或法语" : "双语阅读：" + original + "在上，中文翻译在下");
+      if (pair.isFreud) {
+        const jump = toolbarEl.createEl("button", { cls: "lacan-compare-button lct-go-to", text: "段号定位" });
+        jump.type = "button";
+        jump.addEventListener("click", () => freud.showSegmentDialog(this, Obsidian));
+      }
       if (isBilingual) bilingualButton.setAttribute("aria-haspopup", "menu");
       bilingualButton.addEventListener("click", () => {
         if (sourceLeaf?.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) {
@@ -16191,7 +16729,16 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
       documents.set(doc, controller);
       const options = { capture: true, signal: controller.signal };
       doc.addEventListener("click", (event) => {
-        if (!this.handleKnowledgeInternalLinkClick(event)) this.handleSegmentInternalLinkClick(event);
+        const a = event.target?.closest?.("a");
+        const target = freud.freudLinkTarget(a);
+        const local = a?.getAttribute?.("data-href") || a?.getAttribute?.("href") || "";
+        if (target && !(local.startsWith("#") && a.closest?.(".lacan-bilingual-view"))) {
+          event.preventDefault();
+          event.stopPropagation();
+          void this.runWithNotice(() => freud.openFreudSegment(this, target.id, target.language), "打开分段失败");
+          return;
+        }
+        if (!this.freudVault && !this.handleKnowledgeInternalLinkClick(event)) this.handleSegmentInternalLinkClick(event);
       }, options);
       for (const type of ["mouseover", "focusin"]) {
         doc.addEventListener(type, (event) => this.handleSegmentLinkPreviewEnter(event), options);
@@ -16470,6 +17017,10 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
   }
   async openSegmentId(segmentId, targetPath = "") {
     const normalizedSegmentId = String(segmentId || "").trim().toLowerCase();
+    if (freud.FREUD_ID.test(normalizedSegmentId)) {
+      const original = targetPath && bilingualPaths(targetPath)?.originalPath === targetPath;
+      return freud.openFreudSegment(this, normalizedSegmentId, original ? "original" : "translation");
+    }
     const match = normalizedSegmentId.match(SEGMENT_ID_LINK_RE);
     if (!match) {
       throw new Error(`不是有效的分段 ID：${segmentId}`);

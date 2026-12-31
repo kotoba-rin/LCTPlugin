@@ -1,0 +1,104 @@
+const { SegmentParser } = require("../segment-ai/segment-parser");
+
+const LABELS = new Map([
+  ["de", "德语原文"], ["fr", "法语原文"], ["en", "英语原文"], ["es", "西班牙语原文"],
+]);
+
+function header(source) {
+  const marker = source.search(/<!--\s*ids?(?=[:\s])/i);
+  return marker < 0 ? source : source.slice(0, marker);
+}
+
+function languageInfo(code) {
+  return { originalLanguage: code, originalLabel: LABELS.get(code) };
+}
+
+function freudLanguages(...texts) {
+  const declaration = /^[ \t]*(?:<!--[ \t]*)?(source|target|translation)[-_]language\s*:\s*["']?([a-z]+)(?=[-_\s"']|$)/gim;
+  let original;
+  for (const text of texts) {
+    for (const [, field, value] of header(text).matchAll(declaration)) {
+      const code = value.toLowerCase();
+      if (field.toLowerCase() === "source") {
+        if (!LABELS.has(code) || (original && original !== code)) return null;
+        original = code;
+      } else if (code !== "zh") return null;
+    }
+  }
+  return languageInfo(original || "de");
+}
+
+// Both languages carry identical HTML targets. Keep their aliases on the
+// logical block, never as duplicate DOM IDs in the side-by-side reader.
+function removeTargets(markdown, ids) {
+  return markdown
+    .replace(/<(a|span)\b([^>]*)\s+id\s*=\s*["']([^"']+)["']([^>]*)>/gi, (_, tag, before, id, after) => {
+      ids.add(id.toLowerCase());
+      return "<" + tag + before + after + ">";
+    })
+    .replace(/<a>\s*<\/a>/gi, "")
+    .replace(/<span>([^<]*)<\/span>/gi, "$1");
+}
+
+// Preserve the original line offsets used by MarkdownPreviewView, including
+// comments inside blockquotes and documents that still have block anchors.
+function bodyLines(source) {
+  return source.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ""))
+    .replace(/<a\s+id=["'][^"']+["']\s*>[ \t]*<\/a>/gi, "")
+    .replace(/[ \t]*\^(?:freud|gw-bib|gw-ed)-[\w-]+[ \t]*$/gim, "")
+    .split("\n");
+}
+
+class FreudParser extends SegmentParser {
+  constructor() {
+    super({ allowTextIds: true });
+  }
+
+  parse(text, sourcePath = "") {
+    // Continuation notes put both ID and metadata comments inside a quote.
+    // Strip only the quote prefixes on those lines, keeping source line numbers.
+    const source = String(text || "").replace(/\r\n/g, "\n").replace(/^[ \t]*>[ \t]*(?=<!--)/gm, "");
+    const blocks = super.parse(source, sourcePath);
+    if (!blocks.length) return blocks;
+    const lines = bodyLines(source);
+    // Some introductions include a project editor's note before the first ID.
+    const intro = header(source);
+    const lead = intro.split("\n").filter((line) => /^\s*>/.test(line)).join("\n");
+    for (const block of blocks) {
+      const ids = new Set(block.ids);
+      let body = block.markdown;
+      for (const match of body.matchAll(/<!--\s*gw-alias:\s*([\w.-]+)\s*-->/gi)) {
+        ids.add(match[1].toLowerCase());
+      }
+      for (let n = block.startLine; n <= block.endLine; n++) {
+        if (lines[n]?.replace(/^[\s>]+/, "")) {
+          block.bodyLine = n;
+          break;
+        }
+      }
+      const anchor = /<!--\s*gw-note-anchor:\s*([\w.-]+)/i.exec(body);
+      const head = /<!--\s*gw-note-head:\s*([\w.-]+)/i.exec(body);
+      if (anchor) block.noteAnchor = anchor[1];
+      if (head) block.noteHead = head[1];
+      // GW XIII, 19 switches to an English original for a single passage.
+      const language = /<!--\s*source-language:\s*([a-z]+)/i.exec(body)?.[1].toLowerCase();
+      if (LABELS.has(language)) Object.assign(block, languageInfo(language));
+      if (block === blocks[0]) {
+        removeTargets(intro, ids);
+        if (lead) body = lead + "\n\n" + body;
+      }
+      body = removeTargets(body, ids)
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .replace(/[ \t]*\^(?:freud|gw-bib|gw-ed)-[\w-]+[ \t]*$/gim, "")
+        .replace(/(?:\n[ \t]*>[ \t]*)+\s*$/, "")
+        .trim()
+        .replace(/\n{3,}/g, "\n\n");
+      block.ids = [...ids];
+      block.markdown = body;
+      block.visibleText = this.visibleText(body);
+    }
+    return blocks;
+  }
+}
+
+module.exports = { freudParser: new FreudParser(), freudLanguages };

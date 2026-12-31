@@ -4,7 +4,8 @@ const {
   LACAN_BILINGUAL_VIEW_TYPE,
   LacanBilingualReadingView,
 } = require("./bilingual-reading-view");
-const { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser } = require("./bilingual-text");
+const { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser, freudParser } = require("./bilingual-text");
+const freud = require("./freud-reading");
 const { captureMarkdownReadingPosition } = require("./reading-position");
 const { FrenchDictionaryService } = require("./french-dictionary-service");
 const { FrenchLookupPopup } = require("./french-lookup-popup");
@@ -331,12 +332,14 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.segmentAiEphemeralPersistTimer = null;
 
     this.registerView?.(
-      LACAN_INTERPRETATION_VIEW_TYPE,
-      (leaf) => new LacanInterpretationView(leaf, this)
-    );
-    this.registerView?.(
       LACAN_BILINGUAL_VIEW_TYPE,
       (leaf) => new LacanBilingualReadingView(leaf, this)
+    );
+    await this.registerFreudReading();
+    if (this.freudVault) return;
+    this.registerView?.(
+      LACAN_INTERPRETATION_VIEW_TYPE,
+      (leaf) => new LacanInterpretationView(leaf, this)
     );
     this.initializeSegmentAi();
     this.initializeFrenchLookup();
@@ -494,6 +497,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   onunload() {
+    this.indexReadToken = null;
     for (const controller of this.readingLinkDocuments?.values() || []) controller.abort();
     this.readingLinkDocuments?.clear();
     if (this.projectGraphViews) {
@@ -1167,6 +1171,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   inlineTranslationParser(sourcePath) {
     const paths = bilingualPaths(sourcePath);
+    if (paths?.isFreud) throw new Error("弗洛伊德全集双语阅读为只读模式。");
     if (!paths || paths.translationPath !== sourcePath) throw new Error("只能编辑中文译文。");
     if (paths.isLesson) return undefined;
     if (!(this.app.vault.getAbstractFileByPath(paths.originalPath) instanceof TFile)) {
@@ -1243,7 +1248,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   bindTranslationBlockEditing(bodyEl, sourcePath, segmentId) {
-    if (bilingualPaths(sourcePath)?.translationPath !== sourcePath) return;
+    const pair = bilingualPaths(sourcePath);
+    if (pair?.isFreud || pair?.translationPath !== sourcePath) return;
     bodyEl.addClass("lacan-translation-editable");
     bodyEl.setAttribute("title", "双击编辑整段中文译文、注释和笔记");
     bodyEl.addEventListener("dblclick", (event) => {
@@ -1466,6 +1472,87 @@ module.exports = class LacanTranslationHelper extends Plugin {
     this.refreshBilingualReadingViews();
   }
 
+  async registerFreudReading() {
+    const { vault, workspace } = this.app;
+    const index = freud.INDEX_PATH;
+    this.freudVault = vault.getName?.() === freud.FREUD_VAULT
+      || !!vault.getAbstractFileByPath?.("texts/02_GW-II-III_1900-1901")
+      || !!(await vault.adapter?.exists?.(index));
+    this.lacanBacklinks = new Map();
+    this.registerObsidianProtocolHandler?.(freud.PROTOCOL, ({ id, vault: target }) => {
+      if (target && target !== vault.getName()) return;
+      if (!freud.FREUD_ID.test(id) && !freud.LACAN_ID.test(id)) return;
+      workspace.onLayoutReady(() => void this.runWithNotice(
+        () => this.openCrossReference(id), "打开跨库段落失败"
+      ));
+    });
+    this.addCommand({ id: "go-to-segment-id", name: "定位到分段 ID",
+      callback: () => freud.showSegmentDialog(this, Obsidian) });
+    this.registerMarkdownPostProcessor((element, context) => {
+      if (element.closest?.(".cm-editor, .markdown-source-view")) return;
+      const pair = bilingualPaths(context.sourcePath);
+      if (pair?.isLesson) freud.decorateSeminarReferences(element);
+      if (pair?.isFreud && !element.closest?.(".lacan-bilingual-content, .lacan-bilingual-language")) {
+        return freud.decorateFreudPreview(this, element, context);
+      }
+    });
+    if (!this.freudVault) return;
+
+    // A standalone Freud vault has no Lacan project Base, repository sync or AI settings.
+    const reloadIndex = async () => {
+      const token = this.indexReadToken = {};
+      const entries = await vault.adapter.exists(index)
+        ? freud.readBacklinks(await vault.adapter.read(index)) : new Map();
+      if (this.indexReadToken !== token) return;
+      this.lacanBacklinks = entries;
+    };
+    await this.runWithNotice(reloadIndex, "加载拉康引用索引失败");
+    this.registerReadingLinkEvents();
+    for (const name of ["active-leaf-change", "layout-change", "file-open"]) {
+      this.registerEvent(workspace.on(name, () => this.scheduleReadingToolbarRender()));
+    }
+    for (const name of ["create", "modify", "rename", "delete"]) {
+      this.registerEvent(vault.on(name, (file, oldPath) => {
+        if (file?.path === index || oldPath === index) {
+          void this.runWithNotice(async () => {
+            await reloadIndex();
+            this.refreshBilingualReadingViews();
+            for (const { view } of workspace.getLeavesOfType("markdown")) {
+              if (bilingualPaths(view.file?.path)?.isFreud) view.previewMode?.rerender?.(true);
+            }
+          }, "更新拉康引用索引失败");
+        }
+        if (bilingualPaths(file?.path)?.isFreud) this.scheduleReadingToolbarRender();
+      }));
+    }
+    workspace.onLayoutReady(() => this.scheduleReadingToolbarRender());
+  }
+
+  async openCrossReference(id) {
+    if (freud.FREUD_ID.test(id)) return freud.openFreudSegment(this, id);
+    if (!freud.LACAN_ID.test(id)) throw new Error("无效的研讨班段号");
+    const file = this.findSegmentLessonFileForIdMatch(id.match(SEGMENT_ID_LINK_RE));
+    if (!file) throw new Error("找不到研讨班课文 " + id);
+    const { workspace, vault } = this.app;
+    const active = workspace.activeLeaf;
+    const text = await vault.cachedRead(file);
+    if (!this.findSegmentLocation(text, id)) throw new Error("课文中没有对应段落 " + id);
+    if (workspace.activeLeaf !== active) return;
+    const language = this.isOriginalLessonPath(file.path) ? "original" : "translation";
+    const type = LACAN_BILINGUAL_VIEW_TYPE;
+    const leaf = workspace.getLeavesOfType(type).find(({ view }) =>
+      view.lessonPaths?.()?.translationPath === file.path || view.sourcePath === file.path
+    ) || workspace.getLeaf(false);
+    if (leaf === active && leaf.view?.getViewType?.() === type
+        && leaf.view.scrollToSegment?.(id, language)) return;
+    await leaf.setViewState({ type, active: true,
+      state: { sourcePath: file.path, readingPosition: { segmentId: id, language } } });
+  }
+
+  renderLacanBacklinks(host, id) {
+    return freud.renderBacklinks(host, id, this.lacanBacklinks);
+  }
+
   refreshBilingualReadingViews() {
     for (const leaf of this.app.workspace.getLeavesOfType?.(LACAN_BILINGUAL_VIEW_TYPE) || []) {
       void leaf.view?.render?.();
@@ -1475,12 +1562,12 @@ module.exports = class LacanTranslationHelper extends Plugin {
   async openBilingualReading(sourcePath, sourceLeaf = this.app.workspace.activeLeaf) {
     const path = normalizePath(sourcePath || "");
     const paths = bilingualPaths(path);
-    if (!paths) throw new Error("双语阅读仅适用于文本目录中的法语原文和中文译文。");
+    if (!paths) throw new Error("双语阅读仅适用于项目的原文和中文译文。");
     const leaf = sourceLeaf || this.app.workspace.getLeaf(false);
     const view = leaf.view;
     if (view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) return;
     const data = paths.isLesson ? null : await readBilingualText(this.app.vault, paths);
-    if (!paths.isLesson && !data) throw new Error("未找到可对照的同名法语原文和中文译文。");
+    if (!paths.isLesson && !data) throw new Error("未找到可对照的同名原文和中文译文。");
     const readingPosition = await this.captureReadingPosition(view, path, data);
     if (leaf.view !== view || (view?.file && view.file.path !== path)) return;
     await leaf.setViewState({
@@ -1504,7 +1591,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const file = this.app.vault.getAbstractFileByPath(sourcePath);
     if (file?.extension?.toLowerCase() !== "md") return null;
     const text = await this.app.vault.cachedRead(file);
-    const blocks = (paths.isLesson ? new SegmentParser() : textParser).parse(text, sourcePath);
+    const blocks = (paths.isLesson ? new SegmentParser() : paths.isFreud ? freudParser : textParser).parse(text, sourcePath);
     return captureMarkdownReadingPosition(view, blocks, language);
   }
 
@@ -1516,7 +1603,13 @@ module.exports = class LacanTranslationHelper extends Plugin {
     if (position) {
       const text = await this.app.vault.cachedRead(file);
       const ids = new Set([position.segmentId, ...(position.segmentIds || [])]);
-      if (bilingualPaths(targetPath)?.isLesson) {
+      const target = bilingualPaths(targetPath);
+      if (target?.isFreud) {
+        const blocks = freudParser.parse(text, targetPath);
+        const selected = blocks.find((block) => block.primaryId === position.segmentId)
+          || blocks.find((block) => block.ids.some((id) => ids.has(id)));
+        if (selected) location = { line: selected.bodyLine ?? selected.startLine };
+      } else if (target?.isLesson) {
         for (const id of ids) {
           location = this.findSegmentLocation(text, id);
           if (location) break;
@@ -1539,7 +1632,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const paths = view.lessonPaths();
     if (!paths) return;
     const menu = new Obsidian.Menu();
-    for (const [label, path] of [["中文", paths.translationPath], ["法语", paths.originalPath]]) {
+    const language = paths.isFreud ? (view.originalLabel?.replace(/原文$/, "") || "原文") : "法语";
+    for (const [label, path] of [["中文", paths.translationPath], [language, paths.originalPath]]) {
       menu.addItem((item) => item
         .setTitle(label)
         .setDisabled(!this.app.vault.getAbstractFileByPath(path))
@@ -2490,15 +2584,23 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf) {
     toolbarEl.empty();
-    if (bilingualPaths(sourcePath)) {
+    const pair = bilingualPaths(sourcePath);
+    if (pair) {
       const bilingualButton = toolbarEl.createEl("button", {
         cls: "lacan-compare-button lacan-bilingual-button",
         text: "双语阅读",
       });
       bilingualButton.type = "button";
       const isBilingual = sourceLeaf?.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE;
+      const original = pair.isFreud ? "原文" : "法语原文";
       bilingualButton.setAttribute("aria-label", isBilingual
-        ? "双语阅读：切换为中文或法语" : "双语阅读：法语原文在上，中文翻译在下");
+        ? (pair.isFreud ? "双语阅读：切换为中文或原文" : "双语阅读：切换为中文或法语")
+        : "双语阅读：" + original + "在上，中文翻译在下");
+      if (pair.isFreud) {
+        const jump = toolbarEl.createEl("button", { cls: "lacan-compare-button lct-go-to", text: "段号定位" });
+        jump.type = "button";
+        jump.addEventListener("click", () => freud.showSegmentDialog(this, Obsidian));
+      }
       if (isBilingual) bilingualButton.setAttribute("aria-haspopup", "menu");
       bilingualButton.addEventListener("click", () => {
         if (sourceLeaf?.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) {
@@ -2957,7 +3059,16 @@ module.exports = class LacanTranslationHelper extends Plugin {
       documents.set(doc, controller);
       const options = { capture: true, signal: controller.signal };
       doc.addEventListener("click", (event) => {
-        if (!this.handleKnowledgeInternalLinkClick(event)) this.handleSegmentInternalLinkClick(event);
+        const a = event.target?.closest?.("a");
+        const target = freud.freudLinkTarget(a);
+        const local = a?.getAttribute?.("data-href") || a?.getAttribute?.("href") || "";
+        if (target && !(local.startsWith("#") && a.closest?.(".lacan-bilingual-view"))) {
+          event.preventDefault();
+          event.stopPropagation();
+          void this.runWithNotice(() => freud.openFreudSegment(this, target.id, target.language), "打开分段失败");
+          return;
+        }
+        if (!this.freudVault && !this.handleKnowledgeInternalLinkClick(event)) this.handleSegmentInternalLinkClick(event);
       }, options);
       for (const type of ["mouseover", "focusin"]) {
         doc.addEventListener(type, (event) => this.handleSegmentLinkPreviewEnter(event), options);
@@ -3313,6 +3424,10 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   async openSegmentId(segmentId, targetPath = "") {
     const normalizedSegmentId = String(segmentId || "").trim().toLowerCase();
+    if (freud.FREUD_ID.test(normalizedSegmentId)) {
+      const original = targetPath && bilingualPaths(targetPath)?.originalPath === targetPath;
+      return freud.openFreudSegment(this, normalizedSegmentId, original ? "original" : "translation");
+    }
     const match = normalizedSegmentId.match(SEGMENT_ID_LINK_RE);
     if (!match) {
       throw new Error(`不是有效的分段 ID：${segmentId}`);

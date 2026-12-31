@@ -1,12 +1,33 @@
 # 拉康翻译助手
 
-用于在 Obsidian 中对照阅读拉康研讨班及其他法中翻译作品的桌面端插件，提供译文编辑、章节笔记、法语查词和本地 CLI 分段分析。
+用于在 Obsidian 桌面端对照阅读拉康研讨班、其他法中翻译作品和弗洛伊德全集汉译计划。两库可以按段落互相跳转。拉康库另提供译文编辑、章节笔记、法语查词和本地 CLI 分段分析。
 
 **Obsidian 社区下载**：[Lacan Translation Helper](https://community.obsidian.md/plugins/lacan-translation-helper)
 
 本仓库是从[拉康中文翻译项目](https://github.com/Kotoba-Rin/Lacan-Chinese-Translation-Project)中迁出的独立插件源码仓库。插件名称为 `Lacan Translation Helper`，ID 为 `lacan-translation-helper`。**插件代码**在 `kotoba-rin/LCTPlugin` 维护，**研讨班文本**仍在原翻译项目维护；插件默认从 KotobaRin 的 WordPress 同域文库接口同步原项目的已发布内容。
 
 ## 双语阅读
+
+### 弗洛伊德全集与研讨班互引
+
+在弗洛伊德库打开正文、补遗、编者附录或书目附录，点击「双语阅读」。插件在 `texts/`、`supplement/`、`appendices/` 中按共同段号对齐原文和中译，支持德语、法语、英语和西班牙语。可以从原注回到正文。弗洛伊德库采用只读对照，不启动研讨班同步、Base 初始化或分段 AI。
+
+点击「段号定位」或在命令面板选择「定位到分段 ID」，可粘贴 `freud-02-01-0295`、`#freud-02-01-0295` 或研讨班段号 `s1-01-0005`。跨库定位需在两个桌面库都启用本插件，库名分别为 `Lacan-Chinese-Translation-Project` 和 `Freud-Chinese-Translation-Project`。
+
+- 在研讨班阅读视图或双语视图，点击「参读弗洛伊德」中的书名即可打开弗洛伊德双语阅读并定位到所引段落。旧版 Obsidian 块链接也会在阅读时自动转为段号链接。
+- 在弗洛伊德原文、中译的 Markdown 阅读视图或双语视图中，段落下方的「拉康研讨班引用」列出对应课次。超过三条时点击展开，鼠标停在卷次链接上可查看已有的译文摘录。点击链接返回研讨班原段。
+
+研讨班跨库链接示例
+
+```markdown
+[《释梦》· 释梦与梦的意义](obsidian://lct-segment?vault=Freud-Chinese-Translation-Project&id=freud-02-01-0295)
+```
+
+弗洛伊德库内的知识卡使用相对文件路径加 `#freud-02-01-0295`。段号来自隐藏的 `<!-- id: freud-02-01-0295 -->` 注释，历史别名可用 `<!-- gw-alias: freud-01-05-0958 -->` 归入所在段。正文、补遗、附录和原注续段均可省去同名 HTML 锚点和 `^段号` 标记。单语阅读按正文所在行显示反向引用，遇到同一引文框内的多个段号时，只有能唯一匹配的段落才会显示对应链接。
+
+反向索引保存在弗洛伊德库的 `references/lacan.json`。两个项目并列存放时，增删参读链接或修改所引译文后，在拉康项目根目录运行 `python3 scripts/check_freud_links.py --sources-only --write-backlinks` 更新索引。
+
+### 拉康及其他法中作品
 
 打开法语原文或中文译文，点击顶部「双语阅读」。再次点击可切换到中文或法语单语阅读。作品无需加入 Base 清单，插件会在 `texts/` 或 `text/` 下的 `original/` 和 `translation/` 目录中按相同的相对路径配对，例如
 
