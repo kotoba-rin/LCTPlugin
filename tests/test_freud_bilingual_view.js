@@ -5,6 +5,7 @@ const Module = require("node:module");
 let root;
 let markdownRenders = 0;
 let styleReads = 0;
+let rectReads = 0;
 const doc = {
   createElement: (tag) => new Element(tag),
   createRange: () => ({
@@ -49,13 +50,16 @@ class Element {
   replaceChildren(...children) {
     this.childNodes = [];
     for (const child of children) this.appendChild(child);
-    this.querySelectorAll(".lacan-bilingual-language").forEach((lane, i) => { lane.offset = (i + 1) * 80; });
+    this.querySelectorAll(".lacan-bilingual-language").forEach((lane, i) => { lane.offset = (i + 1) * root.laneHeight; });
   }
   createEl(tag, options) { return this.appendChild(new Element(tag, options)); }
   createSpan(options) { return this.createEl("span", options); }
   createDiv(options) { return this.createEl("div", options); }
   addEventListener(type, listener) { this.listeners[type] = listener; }
   matches(selector) {
+    if (selector === ".lacan-bilingual-language[data-segment-id]") {
+      return this.matches(".lacan-bilingual-language") && !!this.dataset.segmentId;
+    }
     return selector === this.tagName.toLowerCase()
       || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1)));
   }
@@ -70,8 +74,10 @@ class Element {
     return hits;
   }
   getBoundingClientRect() {
+    rectReads++;
     const top = 10 + (this === root ? 0 : this.offset - root.scrollTop);
-    return { top, bottom: top + 80, height: root.hidden ? 0 : 80 };
+    const height = root.hidden ? 0 : root.laneHeight;
+    return { top, bottom: top + height, height };
   }
 }
 
@@ -134,6 +140,7 @@ function fixture(chinese, extra) {
 
 function setup(extra = 0) {
   root = new Element();
+  root.laneHeight = 80;
   markdownRenders = 0;
   const backlinks = [];
   const texts = new Map([[original, fixture(false, extra)], [translation, fixture(true, extra)]]);
@@ -214,6 +221,7 @@ async function testNavigation() {
 
 async function testLongVolume() {
   const { view, backlinks } = setup(2100);
+  await view.onOpen();
   await view.setState({ sourcePath: original, segmentId: "freud-02-01-5099" });
   assert.equal(backlinks.length, 2104);
   assert.equal(new Set(backlinks).size, 2104);
@@ -240,7 +248,25 @@ async function testLongVolume() {
   search.observer.onChange();
   assert.equal(find("更新"), 1);
   assert.equal(find("格列佛"), 0);
+  search.close();
+
+  const id = "freud-02-01-4900";
+  root.scrollTop = view.freudLanes.translation.get(id).offset + 27.5;
+  rectReads = 0;
+  root.listeners.scroll();
+  const state = view.getState();
+  assert.equal(state.readingPosition.segmentId, id);
+  assert.equal(state.readingPosition.language, "translation");
+  assert.ok(rectReads < 40, `capturing a long volume measured ${rectReads} rectangles`);
   await view.onClose();
+
+  const { view: reopened } = setup(2100);
+  root.laneHeight = 110;
+  await reopened.onOpen();
+  await reopened.setState(state);
+  const lane = reopened.freudLanes.translation.get(id);
+  assert.equal(lane.getBoundingClientRect().top - root.getBoundingClientRect().top, -27.5);
+  await reopened.onClose();
 }
 
 testNavigation().then(testLongVolume).then(() => console.log("Freud bilingual view tests passed"))

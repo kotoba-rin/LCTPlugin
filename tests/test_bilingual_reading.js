@@ -114,6 +114,87 @@ const translationText = [
   "[^1]: 中文注释。",
 ].join("\n\n");
 
+async function testReadingReload(plugin) {
+  let paragraphTop = 300;
+  let styled = true;
+  const open = async (state) => {
+    const root = new MockElement();
+    root.clientHeight = 600;
+    root.getBoundingClientRect = () => ({ top: 12, bottom: 12 + root.clientHeight, height: root.clientHeight });
+    root.querySelectorAll = () => {
+      const lanes = root.querySelector(".lacan-bilingual-pairs")?.children.flatMap((pair) => pair.children) || [];
+      lanes.forEach((lane, i) => {
+        lane.getBoundingClientRect = () => {
+          const top = 12 + paragraphTop - (lanes.length - 1 - i) * 60 - root.scrollTop;
+          const height = root.clientHeight ? 60 : 0;
+          return { top, bottom: top + height, height };
+        };
+      });
+      return lanes;
+    };
+    const observers = new Map();
+    root.ownerDocument.defaultView = {
+      getComputedStyle: () => ({ getPropertyValue: (name) => styled && name === "--lct-reader-ready" ? "1" : "" }),
+      ResizeObserver: class {
+        constructor(callback) { this.callback = callback; }
+        observe(target) { observers.set(target, this.callback); }
+        disconnect() { observers.clear(); }
+      },
+    };
+    const view = new LacanBilingualReadingView({ contentEl: root }, plugin);
+    await view.onOpen();
+    await view.setState(state);
+    return { view, root, resizeBody: () => observers.get(root.querySelector(".lacan-bilingual-pairs"))?.() };
+  };
+
+  const first = await open({ sourcePath: translationPath });
+  first.root.scrollTop = 337;
+  first.root.listeners.scroll?.();
+  const saved = JSON.parse(JSON.stringify(first.view.getState()));
+  assert.strictEqual(saved.readingPosition.language, "translation");
+  assert.strictEqual(saved.readingPosition.segmentId, "s7-01-0002");
+  styled = false;
+  first.root.scrollTop = 0;
+  first.root.listeners.scroll?.();
+  assert.strictEqual(first.view.getState().scrollTop, 337, "removing the plugin stylesheet must not erase progress");
+  await first.view.onClose();
+
+  paragraphTop += 80;
+  const { root, view, resizeBody } = await open(saved);
+  assert.strictEqual(root.scrollTop, 0, "defer the jump until the new stylesheet is ready");
+  await view.render();
+  assert.deepStrictEqual(view.getState(), saved, "a second startup render must preserve the pending position");
+  styled = true;
+  resizeBody();
+  assert.strictEqual(root.scrollTop, 417, "reload must retain the 37px offset inside the merged translation");
+  root.listeners.scroll();
+  paragraphTop += 385;
+  resizeBody();
+  assert.strictEqual(root.scrollTop, 802, "a late image above the paragraph moves the body without resizing the viewport");
+  root.scrollTop = 815;
+  root.listeners.scroll();
+  resizeBody();
+  assert.strictEqual(root.scrollTop, 815, "the reader's scroll takes priority over the restored offset");
+
+  root.clientHeight = 0;
+  root.scrollTop = 0;
+  root.listeners.scroll();
+  view.onResize();
+  assert.strictEqual(view.getState().readingPosition.segmentId, "s7-01-0002", "a hidden tab retains its last visible paragraph");
+  root.clientHeight = 600;
+  view.onResize();
+  assert.strictEqual(root.scrollTop, 815, "revealing the tab retains the latest manual offset");
+  root.scrollTop = 0;
+  root.listeners.scroll();
+  resizeBody();
+  assert.strictEqual(view.getState().scrollTop, 0, "scrolling to the top while visible clears the old position");
+  assert.ok(!view.getState().readingPosition);
+  await view.setState({ ...saved, readingPosition: { segmentId: "missing", language: "translation" } });
+  assert.strictEqual(root.scrollTop, saved.scrollTop, "a removed target falls back to the saved pixel position");
+  assert.notStrictEqual(view.getState().readingPosition?.segmentId, "missing");
+  await view.onClose();
+}
+
 const run = async () => {
   const parser = new SegmentParser();
   const originals = parser.parse(originalText, originalPath);
@@ -212,6 +293,7 @@ const run = async () => {
   hiddenRoot.scrollTop = 350;
   assert.strictEqual(backgroundView.getReadingPosition().segmentId, "s7-01-0001", "scrolling releases the jump target");
   await backgroundView.onClose();
+  await testReadingReload(plugin);
   markdownRenders.length = 0;
   components.length = 0;
   const leaf = { contentEl: new MockElement(), openFile: async (file, options) => openedFiles.push({ path: file.path, options }) };

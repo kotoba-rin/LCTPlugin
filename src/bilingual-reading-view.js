@@ -1,7 +1,7 @@
 const { Component, FileView, MarkdownRenderer, Scope, normalizePath } = require("obsidian");
 const { bilingualPaths, readBilingualText } = require("./bilingual-text");
 const { BilingualReadingSearch } = require("./bilingual-reading-search");
-const { captureBilingualReadingPosition, restoreBilingualReadingPosition } = require("./reading-position");
+const { BILINGUAL_LANES, captureBilingualReadingPosition, restoreBilingualReadingPosition } = require("./reading-position");
 
 const LACAN_BILINGUAL_VIEW_TYPE = "lacan-bilingual-reading";
 const FOOTNOTE_DEFINITION_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\n(?:[ \t]*\n)*(?: {2,}|\t)[^\n]*)*/gm;
@@ -109,12 +109,15 @@ class LacanBilingualReadingView extends FileView {
     this.plugin = plugin;
     this.allowNoFile = true;
     this.sourcePath = "";
-    this.savedScrollTop = 0;
+    this.lastReading = { scrollTop: 0 };
     this.pendingReadingPosition = null;
     this.originalLanguage = "fr";
     this.originalLabel = "法语原文";
     this.freudLanes = null;
-    this.lastJump = null;
+    this.onReadingScroll = () => {
+      this.readingSnapshot();
+      if (!this.pendingReadingPosition) this.plugin.app.workspace?.requestSaveLayout?.();
+    };
     this.renderToken = 0;
     this.markdownComponents = new Set();
     this.refreshTimer = null;
@@ -166,34 +169,53 @@ class LacanBilingualReadingView extends FileView {
   }
 
   getState() {
-    const readingPosition = this.pendingReadingPosition || this.getReadingPosition();
+    const { scrollTop, position, offset } = this.readingSnapshot();
     return {
       ...super.getState(),
       sourcePath: this.sourcePath,
-      scrollTop: this.contentRoot()?.scrollTop ?? this.savedScrollTop,
-      ...(readingPosition ? { readingPosition } : {}),
+      scrollTop,
+      ...(position ? { readingPosition: position, readingOffset: offset } : {}),
     };
   }
 
   getReadingPosition() {
+    return this.readingSnapshot().position || null;
+  }
+
+  canMeasure(root) {
+    if (!root || root.hidden || root.clientHeight === 0) return false;
+    // Obsidian removes the stylesheet before asking for the outgoing state
+    // and can create the next view before the stylesheet is attached again.
+    const style = root.ownerDocument?.defaultView?.getComputedStyle?.(root);
+    return style?.getPropertyValue?.("--lct-reader-ready") !== "";
+  }
+
+  readingSnapshot() {
+    if (this.pendingReadingPosition) return this.pendingReadingPosition;
     const root = this.contentRoot();
-    // The final few paragraphs may be too close to the end to scroll to the top.
-    if (this.lastJump && this.lastJump.scrollTop === root?.scrollTop) return this.lastJump.position;
-    return captureBilingualReadingPosition(root);
+    if (this.lastReading.scrollTop === root?.scrollTop || !this.canMeasure(root)) return this.lastReading;
+    const snapshot = { scrollTop: root.scrollTop };
+    snapshot.position = captureBilingualReadingPosition(root, (lane, offset) => {
+      snapshot.lane = lane;
+      snapshot.offset = offset;
+    }, this.freudLanes?.ordered);
+    this.lastReading = snapshot;
+    return snapshot;
   }
 
-  rememberJump(root, position) {
+  rememberJump(root, position, lane, offset) {
     this.pendingReadingPosition = null;
-    this.lastJump = { scrollTop: root.scrollTop, position };
+    // Keep the requested target even if the page end clamps the scroll.
+    this.lastReading = { scrollTop: root.scrollTop, position, lane, offset };
   }
 
-  scrollToSegment(segmentId, language = "translation", segmentIds = []) {
+  scrollToSegment(segmentId, language = "translation", segmentIds = [], offset = 0) {
     const root = this.contentRoot();
     const id = segmentKey(segmentId);
     if (!root || !id || this.closed) return false;
     if (!this.freudLanes) {
       return restoreBilingualReadingPosition(root, { segmentId: id, segmentIds, language },
-        (position) => this.rememberJump(root, position));
+        (position, lane) => this.rememberJump(root, position, lane, offset), offset);
     }
     const { original, translation } = this.freudLanes;
     const preferred = language === "original" ? original : translation;
@@ -203,13 +225,17 @@ class LacanBilingualReadingView extends FileView {
       || ids.map((key) => other.get(key)).find(Boolean);
     const rect = lane?.getBoundingClientRect?.();
     if (!rect?.height) return false;
-    if (id.endsWith("-title")) root.scrollTop = 0;
-    else root.scrollTop += rect.top - root.getBoundingClientRect().top;
+    if (id.endsWith("-title")) {
+      root.scrollTop = 0;
+      this.rememberJump(root, null);
+      return true;
+    }
+    root.scrollTop += rect.top - root.getBoundingClientRect().top - offset;
     this.rememberJump(root, {
       segmentId: lane.dataset.segmentId,
       segmentIds: lane.dataset.segmentIds.split(" "),
       language: lane.dataset.language,
-    });
+    }, lane, offset);
     return true;
   }
 
@@ -226,37 +252,68 @@ class LacanBilingualReadingView extends FileView {
   }
 
   restorePendingPosition() {
-    const position = this.pendingReadingPosition;
-    if (position) this.scrollToSegment(position.segmentId, position.language, position.segmentIds);
+    if (this.closed || this.committedToken !== this.renderToken) return;
+    const root = this.contentRoot();
+    if (!this.canMeasure(root)) {
+      this.pendingReadingPosition ||= this.lastReading;
+      return;
+    }
+    if (this.pendingReadingPosition) {
+      const { scrollTop, position, offset } = this.pendingReadingPosition;
+      if (position && this.scrollToSegment(position.segmentId, position.language, position.segmentIds, offset)) return;
+      // Distinguish a hidden body from a paragraph removed by a file edit.
+      const firstLane = position && root.querySelectorAll?.(BILINGUAL_LANES)[0];
+      if (firstLane?.getBoundingClientRect().height === 0) return;
+      root.scrollTop = scrollTop;
+      this.pendingReadingPosition = null;
+      this.lastReading = { scrollTop: 0 };
+      this.readingSnapshot();
+      return;
+    }
+    // Images and backlinks can move a paragraph without resizing the pane.
+    // A scroll since the last measurement always takes precedence.
+    const saved = this.lastReading;
+    if (!saved.lane || root.scrollTop !== saved.scrollTop) return;
+    const rect = saved.lane.getBoundingClientRect();
+    if (!rect.height) return;
+    const shift = rect.top - root.getBoundingClientRect().top - saved.offset;
+    if (Math.abs(shift) >= 0.5) {
+      root.scrollTop += shift;
+      saved.scrollTop = root.scrollTop;
+    }
   }
 
   onResize() {
     super.onResize?.();
-    // Restored background tabs have zero-height lanes until first revealed.
-    if (this.committedToken === this.renderToken) this.restorePendingPosition();
+    this.restorePendingPosition();
   }
 
   async setState(state = {}, result) {
     const candidate = String(state.sourcePath || state.file || "").replace(/\\/g, "/");
     const paths = bilingualPaths(candidate);
     this.sourcePath = paths ? normalizePath(candidate) : "";
-    this.savedScrollTop = Math.max(0, Number(state.scrollTop) || 0);
-    this.pendingReadingPosition = state.readingPosition || (state.segmentId ? {
+    this.committedToken = null;
+    const position = state.readingPosition || (state.segmentId ? {
       segmentId: state.segmentId,
       language: this.sourcePath === paths?.originalPath ? "original" : "translation",
     } : null);
+    this.pendingReadingPosition = {
+      scrollTop: Math.max(0, Number(state.scrollTop) || 0),
+      position,
+      offset: Number.isFinite(state.readingOffset) ? state.readingOffset : 0,
+    };
     const previousFile = this.file;
     await super.setState({ ...state, file: this.sourcePath }, result || {});
     // FileView only calls onLoadFile when the file changes.
     if (this.file === previousFile || !this.file) {
-      await this.render({ scrollTop: this.savedScrollTop });
+      await this.render();
     }
     this.plugin.renderReadingToolbar();
   }
 
   async onLoadFile(file) {
     this.sourcePath = bilingualPaths(file.path) ? file.path : "";
-    await this.render({ scrollTop: this.savedScrollTop });
+    await this.render();
   }
 
   async onUnloadFile() {
@@ -294,6 +351,7 @@ class LacanBilingualReadingView extends FileView {
 
   async onOpen() {
     this.closed = false;
+    this.contentRoot()?.addEventListener("scroll", this.onReadingScroll, { passive: true });
     if (!this.modifyEvent && this.plugin.app.vault.on) {
       this.modifyEvent = this.plugin.app.vault.on("modify", (file) => {
         const paths = this.lessonPaths();
@@ -312,6 +370,7 @@ class LacanBilingualReadingView extends FileView {
 
   async onClose() {
     this.closed = true;
+    this.contentRoot()?.removeEventListener?.("scroll", this.onReadingScroll);
     this.renderToken += 1;
     clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
@@ -330,15 +389,17 @@ class LacanBilingualReadingView extends FileView {
   }
 
   unloadMarkdown() {
+    this.readingObserver?.disconnect();
+    this.readingObserver = null;
     this.freudLanes = null;
-    this.lastJump = null;
+    this.lastReading = { scrollTop: 0 };
     for (const component of this.markdownComponents) {
       component.unload();
     }
     this.markdownComponents.clear();
   }
 
-  async render({ scrollTop: requestedScrollTop } = {}) {
+  async render() {
     const rootEl = this.contentRoot();
     if (this.closed || !rootEl) {
       return;
@@ -375,7 +436,7 @@ class LacanBilingualReadingView extends FileView {
         if (data.isFreud) {
           rendered.originalLanguage = data.originalLanguage;
           rendered.originalLabel = data.originalLabel;
-          rendered.freudLanes = { original: new Map(), translation: new Map() };
+          rendered.freudLanes = { original: new Map(), translation: new Map(), ordered: [] };
         }
         if (!wholeText) {
           const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
@@ -435,7 +496,8 @@ class LacanBilingualReadingView extends FileView {
         this.pendingInlineRefresh = true;
         return;
       }
-      const scrollTop = requestedScrollTop ?? rootEl.scrollTop ?? this.savedScrollTop;
+      const { scrollTop, position, offset } = this.readingSnapshot();
+      this.pendingReadingPosition = { scrollTop, position, offset };
       this.pendingInlineRefresh = false;
       this.readingSearch?.clearMatches();
       this.unloadMarkdown();
@@ -449,9 +511,13 @@ class LacanBilingualReadingView extends FileView {
       this.markdownComponents = rendered.markdownComponents;
       this.committedToken = token;
       committed = true;
-      rootEl.scrollTop = scrollTop;
+      const Observer = rootEl.ownerDocument.defaultView?.ResizeObserver;
+      if (Observer) {
+        this.readingObserver = new Observer(() => this.restorePendingPosition());
+        this.readingObserver.observe(rootEl);
+        for (const child of rootEl.children) this.readingObserver.observe(child);
+      }
       this.restorePendingPosition();
-      this.savedScrollTop = rootEl.scrollTop;
       this.readingSearch?.refresh();
     } catch (error) {
       if (!this.closed && token === this.renderToken) {
@@ -473,6 +539,7 @@ class LacanBilingualReadingView extends FileView {
       laneEl.dataset.segmentId = block.primaryId;
       laneEl.dataset.segmentIds = block.ids.join(" ");
       if (rendered.freudLanes) {
+        rendered.freudLanes.ordered.push(laneEl);
         for (const id of block.ids) rendered.freudLanes[language].set(segmentKey(id), laneEl);
       }
     }
