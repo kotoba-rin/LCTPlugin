@@ -10,6 +10,7 @@ const translation = original.replace("/original/", "/translation/");
 const preface = "appendices/GW-01-Vorwort-der-Herausgeber.md";
 const bibliography = "appendices/bibliography/GW-01-Bibliographische-Anmerkung.md";
 const supplementPath = "supplement/" + supplement + "/translation/01-Bericht-über-die-Studienreise.md";
+const supplementOriginal = supplementPath.replace("/translation/", "/original/");
 const glossary = "supplement/" + supplement + "/glossary.md";
 const image = "assets/full/01-001.png";
 const card = "知识库/催眠.md";
@@ -21,6 +22,7 @@ const titles = {
   [supplementPath]: "游学报告",
 };
 const content = {
+  [supplementOriginal]: "# Bericht\n<!-- text-status: original-unverified -->\n<!-- id: freud-nb-01-0001 -->\nBericht",
   [supplementPath]: "# 游学报告",
   [original]: "Hypnose ![图](../../../assets/full/01-001.png)",
   [translation]: "# 催眠治愈一例",
@@ -86,14 +88,16 @@ async function run() {
   assert.deepEqual(catalog.seminars[0].lessons.map(({ key }) => key), [preface, original, bibliography]);
   assert.equal(catalog.seminars[0].lessons[1].title, "01 · 催眠治愈一例");
   const supplementEntry = catalog.seminars[1].lessons[0];
-  assert.equal(supplementEntry.key, supplementPath);
-  assert.equal(supplementEntry.originalPath, null);
+  assert.equal(supplementEntry.key, supplementOriginal);
+  assert.equal(supplementEntry.originalPath, supplementOriginal);
+  assert.equal(supplementEntry.translationPath, supplementPath);
   assert.deepEqual(await create(storage, remote).readCachedCatalog(), catalog);
   assert.equal((await old.readCachedCatalog()).lessonCount, 1);
   assert.equal((await engine.initializeSeminar(supplement)).downloadedFiles, 1);
   assert.equal(storage.text(glossary), content[glossary]);
-  assert(!storage.files.has(supplementPath));
-  assert.deepEqual((await engine.syncLesson(supplementPath)).scopePaths, [supplementPath]);
+  assert(!storage.files.has(supplementPath) && !storage.files.has(supplementOriginal));
+  assert.deepEqual((await engine.syncLesson(supplementOriginal)).scopePaths, [supplementOriginal, supplementPath]);
+  assert.equal(storage.text(supplementOriginal), content[supplementOriginal]);
   assert.equal((await engine.syncLesson(supplementPath)).downloadedFiles, 0);
   for (const key of [preface, bibliography]) {
     assert.deepEqual((await engine.syncLesson(key)).scopePaths, [key, key.replace("/GW-", "/translation/GW-")]);
@@ -122,7 +126,10 @@ async function run() {
   storage.write(supplementPath, "私人校订");
   const offline = create(storage, { transport: async () => assert.fail("a modified text should skip both the release check and backlinks") });
   const skippedSupplement = await offline.syncLesson(supplementPath, { currentCatalog: catalog, includeBacklinks: true });
-  assert.deepEqual(skippedSupplement.skippedFiles, [{ path: supplementPath, reason: "local_modified" }]);
+  assert.deepEqual(skippedSupplement.skippedFiles, [
+    { path: supplementOriginal, triggerPath: supplementPath, reason: "paired_file_modified" },
+    { path: supplementPath, reason: "local_modified" },
+  ]);
   assert.equal(skippedSupplement.backlinksResult, undefined);
   storage.write(original, "校订后的原文");
   const skippedPair = await offline.syncLesson(original, { currentCatalog: catalog, includeBacklinks: true });
@@ -132,7 +139,7 @@ async function run() {
   ]);
   assert.equal(storage.text(translation), content[translation]);
   assert.equal(storage.text(original), "校订后的原文");
-  assert.equal((await updated.syncLesson(supplementPath)).skippedFiles[0].reason, "local_modified");
+  assert.deepEqual((await updated.syncLesson(supplementPath)).skippedFiles, skippedSupplement.skippedFiles);
   assert.equal(storage.text(supplementPath), "私人校订");
   storage.write(INDEX_PATH, "本地另有索引");
   assert.equal((await updated.syncFiles([INDEX_PATH])).skippedFiles[0].reason, "local_modified");
@@ -144,11 +151,13 @@ async function run() {
   assert.equal(storage.text(INDEX_PATH), "本地另有索引");
 
   for (const path of [lacan, "references/private.json", "references/../lacan.json", ".obsidian/config.json",
-    supplementPath.replace("translation", "original"), "sources/nb/01.pdf", "appendices/register/GW-01.md",
+    supplementOriginal.replace("/original/", "/original/notes/"), supplementOriginal.replace(".md", ".pdf"),
+    supplementOriginal.replace(supplement, supplement + "-other"), supplementOriginal.replace("/original/", "/notes/"),
+    "sources/nb/01.pdf", "appendices/register/GW-01.md",
     "知识库/sub/card.md", "assets/gw/test.png", "assets/full/01-001.pdf"]) {
     assert.throws(() => validateContentPath(path, "freud"), /未授权|不安全/, path);
   }
-  for (const path of [original, INDEX_PATH, supplementPath, preface, bibliography]) {
+  for (const path of [original, INDEX_PATH, supplementPath, supplementOriginal, preface, bibliography]) {
     assert.throws(() => validateContentPath(path), /未授权/);
   }
   await assert.rejects(create(storage, remote, { collection: "lacan" }).getCatalog(), /文库类型/);
@@ -158,6 +167,11 @@ async function run() {
   const incomplete = { ...content };
   delete incomplete[translation];
   await assert.rejects(create(storage, release(incomplete)).getCatalog(), /成对/);
+  const orphan = { ...content };
+  delete orphan[supplementPath];
+  await assert.rejects(create(storage, release(orphan)).getCatalog(), /成对/);
+  const partial = { ...content, [supplementPath.replace("01-", "03-")]: "无配对" };
+  await assert.rejects(create(storage, release(partial)).getCatalog(), /成对/);
   for (const freud_titles of [[], {}, { ...titles, [translation]: "x".repeat(301) }, { ...titles, [lacan]: "Lacan" }]) {
     await assert.rejects(create(storage, release(content, { collection: "freud", freud_titles })).getCatalog(), /篇名/);
   }
@@ -167,9 +181,9 @@ async function run() {
   const withIndex = vault();
   const indexed = release();
   const fetched = await create(withIndex, indexed).syncLesson(supplementPath, { includeBacklinks: true });
-  assert.equal(fetched.added, 1);
+  assert.equal(fetched.added, 2);
   assert.equal(fetched.backlinksResult.added, 1);
-  assert.equal(indexed.requests.length, 4, "share one version and one manifest between text and index");
+  assert.equal(indexed.requests.length, 5, "share one version and one manifest between both texts and index");
   const interrupted = vault();
   const stop = new AbortController();
   const cancelledIndex = await create(interrupted, release(), { onProgress: ({ phase }) => {
@@ -210,4 +224,33 @@ async function run() {
   console.log("Freud catalog, pair and supplement sync, attachments, index, collection isolation, cancellation and recovery passed");
 }
 
-run().catch((error) => { console.error(error); process.exitCode = 1; });
+async function upgradeSupplement() {
+  const legacy = { ...content };
+  delete legacy[supplementOriginal];
+  for (const changed of [null, supplementPath, supplementOriginal]) {
+    const storage = vault();
+    const previous = create(storage, release(legacy, undefined, "legacy"));
+    await previous.syncLesson(supplementPath);
+    const upgrade = create(storage, release({ ...content, [supplementPath]: "新译稿" }));
+    const currentCatalog = await upgrade.readCachedCatalog();
+    const oldEntry = currentCatalog.seminars[1].lessons[0];
+    assert.equal(oldEntry.originalPath, null);
+    assert.equal(oldEntry.key, supplementPath);
+    if (changed) storage.write(changed, "手校稿");
+    const result = await upgrade.syncLesson(oldEntry.key, { currentCatalog });
+    if (changed) {
+      assert(result.skippedFiles.some(file => file.path === changed));
+      assert.equal(storage.text(changed), "手校稿");
+      if (changed === supplementPath) assert(!storage.files.has(supplementOriginal));
+      else assert.equal(storage.text(supplementPath), content[supplementPath]);
+    } else {
+      assert.equal(result.added, 1);
+      assert.equal(result.updated, 1);
+      assert.equal(storage.text(supplementPath), "新译稿");
+      assert.equal(storage.text(supplementOriginal), content[supplementOriginal]);
+      assert.equal((await upgrade.readCachedCatalog()).seminars[1].lessons[0].key, supplementOriginal);
+    }
+  }
+}
+
+upgradeSupplement().then(run).catch((error) => { console.error(error); process.exitCode = 1; });

@@ -43,7 +43,8 @@ def verify_files(release, lacan_revision=None):
         raise ValueError("Unexpected public catalog")
     files = manifest["files"]
     checked = []
-    for prefix, part in (("texts/", "/original/"), ("texts/", "/translation/"), ("supplement/", "/translation/"),
+    for prefix, part in (("texts/", "/original/"), ("texts/", "/translation/"),
+                         ("supplement/", "/original/"), ("supplement/", "/translation/"),
                          ("appendices/translation/", ""), ("appendices/bibliography/translation/", ""),
                          ("assets/", ""), ("知识库/", ""), ("references/lacan.json", "")):
         matches = [entry for entry in files if entry["path"].startswith(prefix)

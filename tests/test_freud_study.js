@@ -27,7 +27,7 @@ test("GW chapter paths and supplement with no original", () => {
   assert.equal(notePath(path, key), "supplement/19_GW-Nachtragsband_1885-1938/notes/freud-nb-91.md");
   const src = [comments(key), "<!-- gw-type: note -->", "> [注1] 主编按。", "<!-- gw-navigation -->\n[↗](../../../sources/nb/private.pdf#page=1)"].join("\n\n");
   const doc = snapshot(path, key, src, "");
-  assert.match(doc.original, /补遗卷未提供原文/);
+  assert.match(doc.original, /本地尚无原文/);
   assert.equal(doc.translation, "> [注1] 主编按。");
   const withLink = insertNoteLink(src, key, "[[notes/freud-nb-91#" + key + "|阅读笔记]]");
   assert(withLink.endsWith(src.slice(src.indexOf("<!-- gw-navigation"))));

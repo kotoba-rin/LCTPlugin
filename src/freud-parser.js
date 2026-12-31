@@ -83,7 +83,13 @@ class FreudParser extends SegmentParser {
     const lines = bodyLines(source);
     // Some introductions include a project editor's note before the first ID.
     const intro = header(source);
-    const lead = intro.split("\n").filter((line) => /^\s*>/.test(line)).join("\n");
+    const quotes = intro.split("\n").filter((line) => /^\s*>/.test(line));
+    // Keep the supplement's source citation outside the first editable paragraph.
+    if (blocks[0].primaryId?.startsWith("freud-nb-")) {
+      const note = quotes.findIndex(line => /^>\s*\*\*底本与校订\*\*/.test(line));
+      if (note >= 0) blocks[0].witnessNote = quotes.splice(note, 1)[0];
+    }
+    const lead = quotes.join("\n");
     for (const block of blocks) {
       const ids = new Set(block.ids);
       let body = block.markdown;

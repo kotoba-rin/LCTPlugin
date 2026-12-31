@@ -1,10 +1,9 @@
 const { bilingualPaths } = require("../bilingual-text");
 const { INDEX_PATH } = require("../freud-reading");
 
-// The public GW edition omits the supplement's originals and all scan files.
 // Accept only the actual publication trees, never arbitrary JSON or PDFs.
 const VOLUME = /^texts\/\d{2}_GW-[^/]+\/(?:(?:original|translation)\/\d{2}-[^/]+\.md|glossary\.md)$/;
-const SUPPLEMENT = /^supplement\/19_GW-Nachtragsband_1885-1938\/(?:translation\/\d{2}-[^/]+\.md|glossary\.md)$/;
+const SUPPLEMENT = /^supplement\/19_GW-Nachtragsband_1885-1938\/(?:(?:original|translation)\/\d{2}-[^/]+\.md|glossary\.md)$/;
 const PREFACE = /^appendices\/(?:translation\/)?GW-(\d{2})-Vorwort-der-Herausgeber\.md$/;
 const BIBLIOGRAPHY = /^appendices\/bibliography\/(?:translation\/)?GW-(\d{2})-Bibliographische-Anmerkung\.md$/;
 const isFreudPath = (path) => VOLUME.test(path) || SUPPLEMENT.test(path) || PREFACE.test(path) || BIBLIOGRAPHY.test(path)
@@ -16,9 +15,13 @@ const isFreudPath = (path) => VOLUME.test(path) || SUPPLEMENT.test(path) || PREF
 function buildFreudSeminars(paths, titles) {
   if (!titles || typeof titles !== "object" || Array.isArray(titles)) throw new Error("弗洛伊德篇名目录格式无效。");
   const volumes = new Map();
+  // Older snapshots contain no supplement originals. Once any are present,
+  // enforce exact pairs for the entire volume, just as for the main volumes.
+  let legacySupplement = true;
   for (const path of paths) {
     if (!VOLUME.test(path) && !SUPPLEMENT.test(path)) continue;
     const [root, slug] = path.split("/");
+    if (root === "supplement" && path.includes("/original/")) legacySupplement = false;
     const [number, volume, years] = slug.split("_");
     if (volumes.has(number)) {
       if (volumes.get(number).slug !== slug) throw new Error("弗洛伊德卷号重复：" + number);
@@ -38,7 +41,7 @@ function buildFreudSeminars(paths, titles) {
     const pair = bilingualPaths(path);
     if (!pair?.isFreud) continue;
     const { translationPath } = pair;
-    const originalPath = path.startsWith("supplement/") ? null : pair.originalPath;
+    const originalPath = legacySupplement && path.startsWith("supplement/") ? null : pair.originalPath;
     if (!paths.has(translationPath) || (originalPath && !paths.has(originalPath))) {
       throw new Error("弗洛伊德原文和译文尚未成对发布：" + path);
     }

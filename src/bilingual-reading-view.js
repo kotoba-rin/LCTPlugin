@@ -448,6 +448,15 @@ class LacanBilingualReadingView extends FileView {
             const chinese = heading.createSpan({ cls: "lct-freud-title-zh", attr: { lang: "zh" } });
             this.renderTitle(chinese, translation, "translation");
           }
+          const sources = new Map();
+          for (const [block, path] of [[originals[0], paths.originalPath], [translations[0], paths.translationPath]]) {
+            if (block?.witnessNote && !sources.has(block.witnessNote)) sources.set(block.witnessNote, path);
+          }
+          for (const [note, path] of sources) {
+            const host = headerEl.createDiv({ cls: "lct-freud-witness markdown-rendered" });
+            await this.renderMarkdown(note, host, path, rendered);
+            if (this.closed || token !== this.renderToken) return;
+          }
         }
         const pairs = wholeText ? [{ originals, translations }]
           : pairBilingualBlocks(originals, translations, !paths.isLesson, rendered.originalLabel);
@@ -530,6 +539,13 @@ class LacanBilingualReadingView extends FileView {
     }
   }
 
+  async renderMarkdown(markdown, host, sourcePath, rendered) {
+    const component = new Component();
+    component.load();
+    rendered.markdownComponents.add(component);
+    await MarkdownRenderer.render(this.plugin.app, markdown, host, sourcePath, component);
+  }
+
   async renderBlock(pairEl, language, block, fileText, sourcePath, rendered, definitions) {
     const isOriginal = language === "original";
     const code = isOriginal ? block.originalLanguage || rendered.originalLanguage : "zh";
@@ -567,10 +583,7 @@ class LacanBilingualReadingView extends FileView {
     } else if (rendered.largeVolume && plainParagraph(markdown)) {
       bodyEl.createEl("p", { text: markdown });
     } else {
-      const component = new Component();
-      component.load();
-      rendered.markdownComponents.add(component);
-      await MarkdownRenderer.render(this.plugin.app, markdown, bodyEl, sourcePath, component);
+      await this.renderMarkdown(markdown, bodyEl, sourcePath, rendered);
     }
     if (rendered.freudLanes && !isOriginal && block.primaryId) {
       this.plugin.renderLacanBacklinks?.(laneEl, block.primaryId);

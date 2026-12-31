@@ -37,11 +37,10 @@ SNAPSHOT_GENERATOR = "lctp-public-library-snapshot/3"
 BACKLINK_PATH = "references/lacan.json"
 WORKS_PATH = "scripts/freud_works.json"
 
-# The supplement's originals and facsimiles are private even if a future
-# commit accidentally tracks them. Keep this list narrower than Lacan's.
+# Publish paired Markdown, never the local facsimiles or working directories.
 FREUD_PATH = re.compile(
-    r"texts/[0-9]{2}_GW-[^/]+/(?:glossary\.md|(?:original|translation)/[0-9]{2}-[^/]+\.md)"
-    r"|supplement/19_GW-Nachtragsband_1885-1938/(?:glossary\.md|translation/[0-9]{2}-[^/]+\.md)"
+    r"(?:texts/[0-9]{2}_GW-[^/]+|supplement/19_GW-Nachtragsband_1885-1938)"
+    r"/(?:glossary\.md|(?:original|translation)/[0-9]{2}-[^/]+\.md)"
     r"|appendices/(?:translation/)?GW-[0-9]{2}-Vorwort-der-Herausgeber\.md"
     r"|appendices/bibliography/(?:translation/)?GW-[0-9]{2}-Bibliographische-Anmerkung\.md"
     r"|(?:texts|supplement|appendices|appendices/bibliography)/README\.md"
@@ -115,12 +114,12 @@ def validate_freud_works(paths: set[str]) -> None:
             slug = path.split("/")[1]
             if volumes.setdefault(slug[:2], slug) != slug:
                 raise ValueError(f"Duplicate Freud volume: {slug!r}")
-        if path.startswith("texts/") and "/original/" in path:
+        if path.startswith(("texts/", "supplement/")) and "/original/" in path:
             peer = path.replace("/original/", "/translation/")
         elif path.startswith("appendices/") and Path(path).name.startswith("GW-"):
             peer = (path.replace("/translation/", "/") if "/translation/" in path
                     else path.replace("/GW-", "/translation/GW-"))
-        elif path.startswith("texts/") and "/translation/" in path:
+        elif path.startswith(("texts/", "supplement/")) and "/translation/" in path:
             peer = path.replace("/translation/", "/original/")
         else:
             continue
@@ -410,34 +409,28 @@ def knowledge_entry(path: str, content: bytes) -> dict | None:
     return entry
 
 
-def freud_translation(path: str, content: bytes, titles: dict[str, str]) -> bytes:
+def freud_title(path: str, content: bytes) -> str:
     text = content.decode("utf-8")
     heading = re.match(r"^\ufeff?#[ \t]+([^\r\n]+)", text)
     # Title notes are live links in the document, not part of its plain-text label.
     title = re.sub(r'<a href="#[\w.-]+">\[注\d*\]</a>', "", heading[1]).strip() if heading else ""
     if not title or len(title) > 300 or re.search(r"[\x00-\x1f<>]", title):
         raise ValueError(f"Invalid Freud title: {path!r}")
-    titles[path] = title
-    if path.startswith("supplement/"):
-        # Remove only the project's generated local-PDF navigation blocks.
-        # Keep the IDs, footnotes, body, and published external links intact.
-        text = SUPPLEMENT_NAVIGATION.sub("", text)
-        if "../sources/" in text:
-            raise ValueError(f"Unrecognized private facsimile link: {path!r}")
-        return text.encode("utf-8")
-    return content
+    return title
 
 
 def freud_links(path: str, content: bytes, commit: str) -> bytes:
-    if path.startswith("知识库/"):
-        # The public supplement has the same paragraph IDs as its private
-        # originals. Preserve the cited source, label and paragraph anchor.
-        return re.sub(
-            rb"(\[\[supplement/19_GW-Nachtragsband_1885-1938/)original/(?=[^/\n|#]+\.md#freud-nb-)",
-            rb"\1translation/", content,
-        )
-    if path == "supplement/README.md":
-        return content.replace("译稿内的 ↗ 指向本地影印件，在 GitHub 上无法打开。".encode(), b"")
+    if path.startswith("supplement/") and ("/original/" in path or "/translation/" in path):
+        # Keep public image links and witness/status metadata on both sides.
+        # Only the old, generated links into the local PDF store are private.
+        text = SUPPLEMENT_NAVIGATION.sub("", content.decode("utf-8"))
+        if "../sources/" in text:
+            raise ValueError(f"Unrecognized private facsimile link: {path!r}")
+        # On-demand sync fetches the pair without the catalogue. A stable URL
+        # avoids changing every work's hash on unrelated source commits.
+        catalog = "https://github.com/kotoba-rin/Freud-Chinese-Translation-Project/blob/main/supplement/README.md"
+        text = text.replace("](../../README.md#nb-", f"]({catalog}#nb-")
+        return text.encode("utf-8")
     if path not in {"README.md", "术语表/弗洛伊德全集术语表.md"}:
         return content
     # These companion documents are outside the sync allowlist. Link to the
@@ -466,7 +459,7 @@ def write_content(source: Path, entries: list[tuple[str, str | bytes]], stage: P
                 if freud_revision:
                     content = freud_links(path, content, freud_revision)
                     if "/translation/" in path:
-                        content = freud_translation(path, content, freud_titles)
+                        freud_titles[path] = freud_title(path, content)
                 if path == BACKLINK_PATH:
                     index = json.loads(content)
                     if not isinstance(index, dict) or index.get("version") != 1 or not isinstance(index.get("backlinks"), dict):

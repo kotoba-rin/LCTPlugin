@@ -2,7 +2,7 @@ const assert = require("assert");
 const Module = require("module");
 const { PROJECT_BASE_PATH, PROJECT_BASE_CONTENT } = require("../src/project-library-base");
 const { formatSkipNotice } = require("../src/project-sync-status");
-const { buildCatalog } = require("../src/project-sync/catalog");
+const { buildCatalog, lessonFromCatalog } = require("../src/project-sync/catalog");
 
 class TFile { constructor(path) { this.path = path; } }
 class Element {
@@ -82,13 +82,14 @@ async function collectionTabs() {
   const volume = "texts/01_GW-I_1892-1899";
   const supplement = "supplement/19_GW-Nachtragsband_1885-1938";
   const hysteria = volume + "/translation/05-Studien-über-Hysterie-1895.md";
-  const onlyChinese = supplement + "/translation/07-Hysterie-1888.md";
+  const supplementZh = supplement + "/translation/07-Hysterie-1888.md";
   const preface = "appendices/translation/GW-01-Vorwort-der-Herausgeber.md";
   const bibliography = "appendices/bibliography/translation/GW-01-Bibliographische-Anmerkung.md";
-  const titles = { [hysteria]: "癔症研究", [preface]: "编者序", [bibliography]: "书目说明", [onlyChinese]: "癔症" };
+  const titles = { [hysteria]: "癔症研究", [preface]: "编者序", [bibliography]: "书目说明", [supplementZh]: "癔症" };
   const original = path => path.replace("/translation/", path.startsWith("appendices/") ? "/" : "/original/");
+  const supplementDe = original(supplementZh);
   const card = { path: "知识库/释梦.md", title: "释梦", tags: ["GW/II", "作品/释梦"], excerpt: "梦的工作" };
-  const paths = [...Object.keys(titles), ...[preface, bibliography, hysteria].map(original),
+  const paths = [...Object.keys(titles), ...Object.keys(titles).map(original),
     volume + "/glossary.md", supplement + "/glossary.md", card.path];
   const gw = buildCatalog({ collection: "freud", freud_titles: titles, knowledge_entries: [card],
     files: paths.map(path => ({ path, size: 10, sha256: "1".repeat(64) })) }, { version: "gw-1" });
@@ -142,7 +143,7 @@ async function collectionTabs() {
       assert.strictEqual(link("同步中…").attributes["aria-disabled"], "true");
       gwEngine.onProgress({ phase: "downloading", completed: 1, total: 2 });
       assert.strictEqual(view.progressElements.get(key).attributes["aria-valuenow"], "35");
-      const row = gw.seminars.flatMap(group => group.lessons).find(item => item.key === key);
+      const row = lessonFromCatalog(gw, key);
       const scopePaths = [row.originalPath, row.translationPath].filter(Boolean);
       if (!skip) for (const path of scopePaths) files.set(path, new TFile(path));
       return { ...result, catalog: gw, version: gw.version, scopePaths,
@@ -185,16 +186,35 @@ async function collectionTabs() {
   assert.deepStrictEqual(search("#^freud-nb-07-0001"), ["07 · 癔症"]);
   await link("初始化本卷").click();
   assert.strictEqual(downloads, 0, "initialization must not download articles");
-  assert.deepStrictEqual(calls.filter(([action]) => action === "folder").slice(3), [["folder", supplement + "/translation"], ["folder", supplement + "/notes"]]);
+  assert.deepStrictEqual(calls.filter(([action]) => action === "folder").slice(3),
+    ["original", "translation", "notes"].map(folder => ["folder", supplement + "/" + folder]));
+  assert.ok(link("原文") && link("译文"));
+  assert.ok(!text.descendants().some(node => node.textContent.includes("仅中译")));
+  plugin.settings.projectLessonSync[supplementZh] = { version: "legacy", files: { [supplementZh]: "1".repeat(64) } };
+  files.set(supplementZh, new TFile(supplementZh));
+  view.onDataUpdated();
+  assert.strictEqual(view.progressElements.get(supplementDe).textContent, "0%");
+  assert.ok(text.descendants().some(node => node.textContent === "待补齐"));
+  // A user can still click the cached translation row before refreshing.
+  plugin.projectCatalog = buildCatalog({ collection: "freud", freud_titles: titles, knowledge_entries: [card],
+    files: gw.files.filter(file => file.path !== supplementDe) }, { version: "legacy" });
+  view.onDataUpdated();
   assert.ok(!link("原文") && link("译文"));
-  assert.ok(text.descendants().some(node => node.textContent === "仅中译"));
+  files.set(supplementDe, new TFile(supplementDe));
+  view.onDataUpdated();
+  await link("原文").click();
+  assert.deepStrictEqual(calls.at(-1), ["open", supplementDe], "show a local original even with a legacy catalog");
+  files.delete(supplementDe);
+  view.onDataUpdated();
   plugin.projectCatalogError = "上次目录更新失败";
   await link("同步").click();
   assert.strictEqual(plugin.projectCatalogError, null);
-  assert.strictEqual(view.progressElements.get(onlyChinese).textContent, "100%");
-  assert.deepStrictEqual(Object.keys(plugin.settings.projectLessonSync[onlyChinese].files), [onlyChinese]);
+  assert.strictEqual(view.progressElements.get(supplementDe).textContent, "100%");
+  assert.deepStrictEqual(Object.keys(plugin.settings.projectLessonSync[supplementDe].files), [supplementZh, supplementDe]);
+  assert.ok(!plugin.settings.projectLessonSync[supplementZh]);
+  await link("原文").click();
   await link("译文").click();
-  assert.deepStrictEqual(calls.at(-1), ["open", onlyChinese]);
+  assert.deepStrictEqual(calls.slice(-2), [["open", supplementDe], ["open", supplementZh]]);
   assert.strictEqual(plugin.settings.freudSyncLastResult.version, "gw-1");
   assert.strictEqual(plugin.settings.projectSyncLastResult.version, "old-lacan");
   for (const [id, path] of [["gw-ed-01-0001", preface], ["gw-bib-01-0001", bibliography]]) {
@@ -206,23 +226,23 @@ async function collectionTabs() {
     assert.deepStrictEqual(calls.slice(-2), [["open", original(path)], ["open", path]]);
   }
   search("补遗");
-  files.delete(onlyChinese);
+  files.delete(supplementZh);
   view.onDataUpdated();
-  assert.strictEqual(view.progressElements.get(onlyChinese).textContent, "0%");
+  assert.strictEqual(view.progressElements.get(supplementDe).textContent, "0%");
   assert.ok(text.descendants().some(node => node.textContent === "待补齐"));
   await link("同步").click();
   plugin.projectCatalog = { ...gw, files: gw.files.map(file =>
-    file.path === onlyChinese ? { ...file, sha256: "2".repeat(64) } : file) };
+    file.path === supplementZh ? { ...file, sha256: "2".repeat(64) } : file) };
   view.onDataUpdated();
   assert.ok(text.descendants().some(node => node.textContent === "有更新"));
   skip = true;
   notices.length = 0;
   await link("同步").click();
   assert.match(notices.at(-1), /当前文本已被修改，已跳过同步/);
-  assert.ok(notices.at(-1).includes(onlyChinese));
+  assert.ok(notices.at(-1).includes(supplementDe));
   assert.ok(!notices.some(message => message.includes("已同步")));
   assert.ok(text.descendants().some(node => node.textContent === "已跳过"));
-  assert.strictEqual(view.progressElements.get(onlyChinese).textContent, "0%");
+  assert.strictEqual(view.progressElements.get(supplementDe).textContent, "0%");
   await tabs(text)[0].click();
   assertTabs("lacan");
   assert.strictEqual(searchBox().value, "Leçon 02");

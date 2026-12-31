@@ -182,7 +182,7 @@ async function openFreudSegment(plugin, id, language = "translation", options) {
   const matches = blocks.filter((block) => block.ids.includes(id));
   if (matches.length !== 1) throw new Error("未找到分段或段号不唯一 " + id);
   if (workspace.activeLeaf !== active || active?.view !== view) return;
-  // The published supplement includes translations but omits local originals.
+  // Keep older translation-only downloads readable until the next pair sync.
   const [block] = matches;
   if (!original) return plugin.openFreudTranslation(file, block.bodyLine ?? block.startLine);
   return openBilingualSegment(plugin, file.path, block.primaryId, language);

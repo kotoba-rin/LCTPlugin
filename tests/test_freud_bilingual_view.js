@@ -173,7 +173,31 @@ function setup(extra = 0) {
       host.createDiv({ text: "相关研讨班" });
     },
   });
-  return { view, backlinks, actions };
+  return { view, backlinks, actions, texts };
+}
+
+async function testSupplement() {
+  const { view, actions, texts } = setup();
+  const de = "supplement/19_GW-Nachtragsband_1885-1938/original/01-Bericht.md";
+  const zh = de.replace("/original/", "/translation/");
+  const id = "freud-nb-01-0001";
+  const source = "> **底本与校订**　[手稿](https://www.freudedition.net/) · 待校订";
+  const meta = "\n\n" + source + "\n\n<!-- id: " + id + " -->\n\n";
+  texts.set(de, "# Bericht\n<!-- text-status: original-unverified -->" + meta + "Berlin");
+  texts.set(zh, "# 报告" + meta + "柏林");
+  await view.setState({ sourcePath: zh, readingPosition: { segmentId: id, language: "original" } });
+  assert.equal(view.freudLanes.original.get(id).getAttribute("lang"), "de");
+  assert(view.freudLanes.original.get(id).textContent.includes("Berlin"));
+  assert(view.freudLanes.translation.get(id).textContent.includes("柏林"));
+  assert.equal(root.querySelectorAll(".lct-freud-witness")[0].textContent, source);
+  assert.equal(root.textContent.split("底本与校订").length, 2, "the two source citations render once");
+  assert.deepEqual(actions.edit, [[zh, id]]);
+  assert(view.scrollToSegment(id, "translation"));
+  assert.equal(view.getReadingPosition().language, "translation");
+  texts.set(zh, texts.get(zh).replace("手稿", "另一来源"));
+  await view.setState({ sourcePath: de });
+  assert.equal(root.querySelectorAll(".lct-freud-witness").length, 2, "keep distinct editorial notes");
+  await view.onClose();
 }
 
 async function testNavigation() {
@@ -287,5 +311,5 @@ async function testLongVolume() {
   await reopened.onClose();
 }
 
-testNavigation().then(testLongVolume).then(() => console.log("Freud bilingual view tests passed"))
+testNavigation().then(testSupplement).then(testLongVolume).then(() => console.log("Freud bilingual view tests passed"))
   .catch((error) => { console.error(error); process.exitCode = 1; });

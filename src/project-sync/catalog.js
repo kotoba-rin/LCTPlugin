@@ -78,7 +78,10 @@ const readCatalogCache = (value, endpointUrl, collection = "lacan") => {
 
 const lessonFromCatalog = (catalog, key) => {
   validateContentPath(key, catalog.collection);
-  return catalog.seminars.flatMap((seminar) => seminar.lessons).find((lesson) => lesson.key === key) || null;
+  // A click from an older, translation-only cache may fetch a paired release.
+  const legacyKey = catalog.collection === "freud" && key.startsWith("supplement/");
+  return catalog.seminars.flatMap((seminar) => seminar.lessons)
+    .find((lesson) => lesson.key === key || (legacyKey && lesson.translationPath === key)) || null;
 };
 
 const createAssetIndex = (files) => {

@@ -5,7 +5,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const { ProjectSyncEngine, validateContentPath } = require("../src/project-sync");
 const { validateVersion } = require("../src/project-sync/validation");
-const { readBilingualText, bilingualPaths, freudParser } = require("../src/bilingual-text");
+const { readBilingualText, bilingualPaths } = require("../src/bilingual-text");
 const { FREUD_ID, INDEX_PATH, readBacklinks, findFreudLesson } = require("../src/freud-reading");
 
 async function verify(folder) {
@@ -39,7 +39,7 @@ async function verify(folder) {
   assert.deepEqual(await engine.readCachedCatalog(), catalog);
   const languages = {};
   const ids = new Set();
-  let translationOnly = 0;
+  let supplementPairs = 0, supplementSegments = 0;
   for (const volume of catalog.seminars) {
     assert.equal((await engine.initializeSeminar(volume.slug)).added, 1);
     for (const lesson of volume.lessons) {
@@ -47,20 +47,23 @@ async function verify(folder) {
       assert.deepEqual(result.skippedFiles, []);
       assert.deepEqual(result.backlinksResult?.skippedFiles, [], result.backlinksError);
       assert(files.has(lesson.translationPath));
-      let translations;
-      if (!lesson.originalPath) {
-        assert(lesson.key.startsWith("supplement/"));
-        translationOnly++;
-        translations = freudParser.parse(vault.cachedRead({ path: lesson.key }), lesson.key);
-      } else {
-        const text = await readBilingualText(vault, bilingualPaths(lesson.key));
-        assert(text?.isFreud, lesson.key);
-        languages[text.originalLanguage] = (languages[text.originalLanguage] || 0) + 1;
-        translations = text.translations;
-        for (const [from, to] of [[text.originals, translations], [translations, text.originals]]) {
-          const targets = new Set(to.flatMap((block) => block.ids));
-          for (const block of from) assert(block.ids.some((id) => targets.has(id)), lesson.key + "#" + block.primaryId);
-        }
+      assert(lesson.originalPath && files.has(lesson.originalPath), lesson.key);
+      assert.equal(lesson.key, lesson.originalPath);
+      const text = await readBilingualText(vault, bilingualPaths(lesson.key));
+      assert(text?.isFreud, lesson.key);
+      languages[text.originalLanguage] = (languages[text.originalLanguage] || 0) + 1;
+      const { originals, translations } = text;
+      if (lesson.key.startsWith("supplement/")) {
+        supplementPairs++;
+        supplementSegments += translations.length;
+        assert.deepEqual(originals.map(block => block.primaryId), translations.map(block => block.primaryId), lesson.key);
+        assert.match(text.originalText, /<!-- text-status: original-unverified -->/);
+        assert.match(originals[0].witnessNote, /https?:\/\//);
+        assert.equal(originals[0].witnessNote, translations[0].witnessNote, lesson.key);
+      }
+      for (const [from, to] of [[originals, translations], [translations, originals]]) {
+        const targets = new Set(to.flatMap((block) => block.ids));
+        for (const block of from) assert(block.ids.some((id) => targets.has(id)), lesson.key + "#" + block.primaryId);
       }
       assert(translations.length, lesson.key);
       for (const { ids: targets } of translations) {
@@ -73,6 +76,7 @@ async function verify(folder) {
       }
     }
   }
+  assert(supplementPairs >= 64, "Incomplete Freud supplement");
   const backlinks = readBacklinks(vault.cachedRead({ path: INDEX_PATH }));
   for (const id of backlinks.keys()) assert(ids.has(id), "Unknown backlink target " + id);
   const knowledge = await engine.syncAllKnowledgeEntries();
@@ -85,7 +89,7 @@ async function verify(folder) {
   assert(full.usedArchive);
   assert.equal(full.added, catalog.files.length);
   console.log(JSON.stringify({ version, volumes: catalog.seminars.length, works: catalog.lessonCount, languages,
-    translationOnly, segments: ids.size, backlinks: backlinks.size, cards: knowledge.completedEntries, figures: figures.length, files: full.added }));
+    supplementPairs, supplementSegments, segments: ids.size, backlinks: backlinks.size, cards: knowledge.completedEntries, figures: figures.length, files: full.added }));
 }
 
 verify(process.argv[2]).catch((error) => { console.error(error); process.exitCode = 1; });

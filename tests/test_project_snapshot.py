@@ -126,19 +126,28 @@ class ProjectSnapshotTests(unittest.TestCase):
         translation = volume + "/translation/03-Über.md"
         preface = "appendices/translation/GW-01-Vorwort-der-Herausgeber.md"
         bibliography = "appendices/bibliography/translation/GW-01-Bibliographische-Anmerkung.md"
-        translated_only = supplement + "/translation/07-Hysterie.md"
+        supplement_zh = supplement + "/translation/07-Hysterie.md"
+        supplement_de = supplement + "/original/07-Hysterie.md"
         title_note = '# 思考<a href="#freud-01-03-0004">[注1]</a>补记\n'
         body = "# 癔症\r\n\r\n<!-- id: freud-nb-07-0001 -->\r\n\r\n正文。\r\n\r\n"
         navigation = ("<!-- gw-navigation -->\r\n[↗](../../../sources/nb/test.pdf#page=1) "
                       "[↗](../../../sources/nb/test.pdf#page=2)\r\n\r\n")
         note = "> [注] [影印](https://example.org/sources/nb/test.pdf#page=2)\r\n"
-        wiki_link = f"[[{translated_only.replace('/translation/', '/original/')}#freud-nb-07-0001|补遗]]"
+        wiki_link = f"[[{supplement_de}#freud-nb-07-0001|补遗]]"
+        intro = ("<!-- gw-scan: pending -->\n<!-- text-status: original-unverified -->\n"
+                 "<!-- witness-pdf: 07-Hysterie.pdf -->\n"
+                 "[Nachtragsband · I · 07](../../README.md#nb-07) · "
+                 "[Inhalt, S. 69](https://d-nb.info/880321830/04#page=2)\n\n"
+                 "> **底本与校订**　[原件](https://example.org/hysterie) · 待校订\n\n")
+        public_navigation = "<!-- gw-navigation -->\n[↗](https://example.org/image.jpg)\n"
+        original = "# Hysterie\n" + intro + "<!-- id: freud-nb-07-0001 -->\nText\n\n" + public_navigation
         published = {
             translation: title_note, translation.replace("/translation/", "/original/"): "# Über\n",
             volume + "/glossary.md": "# 术语表", supplement + "/glossary.md": "# 补遗术语表",
             preface: "# 编者序\n", preface.replace("/translation/", "/"): "# Vorwort\n",
             bibliography: "# 书目附记\n", bibliography.replace("/translation/", "/"): "# Anmerkung\n",
-            translated_only: body + navigation + note,
+            supplement_de: original + "\n" + navigation, supplement_zh: body + navigation + note + public_navigation,
+            "supplement/README.md": "# 补遗卷\n",
             "assets/gw/01-532.png": b"fixture", "assets/full/06-025-b.png": b"fixture",
             "references/lacan.json": '{"version":1,"backlinks":{}}',
             "知识库/示例.md": "---\ntitle: 案例\ntype: knowledge-card\ntags:\n- GW/I\n---\n示例\n\n" + wiki_link,
@@ -147,12 +156,14 @@ class ProjectSnapshotTests(unittest.TestCase):
         self.write("CONTRIBUTING.md", "# 注释")
         for path, content in published.items():
             self.write(path, content)
-        for private in (supplement + "/original/07-Hysterie.md", "sources/nb/test.pdf", "assets/gw/test.pdf",
+        for private in (supplement + "/original/README.md", supplement + "/notes/private.md",
+                        supplement + "/original/07-Hysterie.pdf", "sources/nb/test.pdf", "assets/gw/test.pdf",
                         "appendices/register/index.md", "references/private.json", volume + "/notes/private.md",
                         "知识库/README.md", "知识库/本地记录.md", "assets/gw/private.png"):
             self.write(private, "private")
         commit = self.commit()
         self.write(translation, "# 本地修改\n")
+        self.write(supplement_de, "# 未提交原文\n")
         self.write("references/lacan.json", "local draft")
         latest = self.build("--collection", "freud")
         self.assertEqual(latest["source_revision"], commit)
@@ -160,13 +171,16 @@ class ProjectSnapshotTests(unittest.TestCase):
         manifest = json.loads((release / "manifest.json").read_bytes())
         self.assertEqual(manifest["collection"], "freud")
         self.assertEqual(manifest["freud_titles"], {
-            translation: "思考补记", translated_only: "癔症", preface: "编者序", bibliography: "书目附记",
+            translation: "思考补记", supplement_zh: "癔症", preface: "编者序", bibliography: "书目附记",
         })
         self.assertEqual([card["path"] for card in manifest["knowledge_entries"]], ["知识库/示例.md"])
         paths = set(published) | {"README.md", "LICENSE"}
         self.assertEqual({file["path"] for file in manifest["files"]}, paths)
-        published[translated_only] = body + note
-        published["知识库/示例.md"] = published["知识库/示例.md"].replace("/original/", "/translation/")
+        published[supplement_zh] = body + note + public_navigation
+        published[supplement_de] = (original + "\n").replace(
+            "../../README.md#nb-07",
+            "https://github.com/kotoba-rin/Freud-Chinese-Translation-Project/blob/main/supplement/README.md#nb-07",
+        )
         source_url = f"https://github.com/kotoba-rin/Freud-Chinese-Translation-Project/blob/{commit}"
         published["README.md"] = (f"[注释]({source_url}/CONTRIBUTING.md#注释) · "
                                   f"[目录]({source_url}/%E7%9F%A5%E8%AF%86%E5%BA%93/README.md)")
@@ -184,6 +198,7 @@ class ProjectSnapshotTests(unittest.TestCase):
 
     def test_incomplete_or_ambiguous_freud_release_does_not_advance_latest(self):
         volume = "texts/01_GW-I_1892-1899"
+        supplement = "supplement/19_GW-Nachtragsband_1885-1938"
         self.write(volume + "/original/01-Test.md", "# Test")
         self.write(volume + "/translation/01-Test.md", "# 测试")
         self.commit()
@@ -193,7 +208,8 @@ class ProjectSnapshotTests(unittest.TestCase):
             (volume + "/original/02-Test.md", "# Neue", "counterpart"),
             ("appendices/translation/GW-01-Vorwort-der-Herausgeber.md", "# 序", "counterpart"),
             ("texts/01_GW-II_1900/glossary.md", "# 术语", "Duplicate Freud volume"),
-            ("supplement/19_GW-Nachtragsband_1885-1938/translation/01-Test.md", "无标题", "Invalid Freud title"),
+            (supplement + "/translation/01-Test.md", "# 译稿", "counterpart"),
+            (supplement + "/original/01-Test.md", "# Test", "counterpart"),
             ("references/lacan.json", '{"version":1,"backlinks":[]}', "Invalid Freud backlink"),
         ):
             with self.subTest(path=path):
@@ -202,6 +218,16 @@ class ProjectSnapshotTests(unittest.TestCase):
                 self.assertIn(error, self.build("--collection", "freud", success=False).stderr)
                 self.assertEqual(self.latest(), latest)
                 (self.source / path).unlink()
+        self.write(supplement + "/original/01-Test.md", "# Test")
+        self.write(supplement + "/translation/01-Test.md", "无标题")
+        self.commit()
+        self.assertIn("Invalid Freud title", self.build("--collection", "freud", success=False).stderr)
+        self.assertEqual(self.latest(), latest)
+        self.write(supplement + "/translation/01-Test.md", "# 译稿")
+        self.write(supplement + "/original/01-Test.md", "# Test\n[本地影印](../../../sources/nb/test.pdf)")
+        self.commit()
+        self.assertIn("private facsimile", self.build("--collection", "freud", success=False).stderr)
+        self.assertEqual(self.latest(), latest)
 
     def test_knowledge_catalog_uses_committed_card_metadata_without_loading_repository_code(self):
         sentinel = self.root / "must-not-execute"

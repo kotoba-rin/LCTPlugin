@@ -116,6 +116,12 @@ async function navigation() {
   await assert.rejects(openFreudSegment(plugin, "freud-nb-33-0999"), /未找到分段/);
   assert.equal(previews.length, 2);
   assert.equal(states.length, 2, "do not replace a missing original with an empty bilingual view");
+  vault.getAbstractFileByPath = path => ({ path });
+  for (const [language, sourcePath] of [["original", originalPath], ["translation", paths[1]]]) {
+    await openFreudSegment(plugin, nb, language);
+    assert.deepEqual(states.pop().state, { sourcePath, readingPosition: { segmentId: nb, language } });
+  }
+  assert.equal(previews.length, 2, "paired supplement links open the requested bilingual lane");
   vault.cachedRead = async () => "<!-- id: " + gw + " -->\n正文\n<!-- id: " + gw + " -->\n重复";
   await assert.rejects(openFreudSegment(plugin, gw), /不唯一/);
   vault.cachedRead = async () => { workspace.activeLeaf = {}; return "<!-- id: " + gw + " -->\n\n译文"; };

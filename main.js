@@ -263,7 +263,12 @@ var require_freud_parser = __commonJS({
         if (!blocks.length) return blocks;
         const lines = bodyLines(source);
         const intro = header(source);
-        const lead = intro.split("\n").filter((line) => /^\s*>/.test(line)).join("\n");
+        const quotes = intro.split("\n").filter((line) => /^\s*>/.test(line));
+        if (blocks[0].primaryId?.startsWith("freud-nb-")) {
+          const note = quotes.findIndex((line) => /^>\s*\*\*底本与校订\*\*/.test(line));
+          if (note >= 0) blocks[0].witnessNote = quotes.splice(note, 1)[0];
+        }
+        const lead = quotes.join("\n");
         for (const block of blocks) {
           const ids = new Set(block.ids);
           let body = block.markdown;
@@ -1098,6 +1103,15 @@ ${appended.join("\n\n")}`;
                 const chinese = heading.createSpan({ cls: "lct-freud-title-zh", attr: { lang: "zh" } });
                 this.renderTitle(chinese, translation, "translation");
               }
+              const sources = /* @__PURE__ */ new Map();
+              for (const [block, path] of [[originals[0], paths.originalPath], [translations[0], paths.translationPath]]) {
+                if (block?.witnessNote && !sources.has(block.witnessNote)) sources.set(block.witnessNote, path);
+              }
+              for (const [note, path] of sources) {
+                const host = headerEl.createDiv({ cls: "lct-freud-witness markdown-rendered" });
+                await this.renderMarkdown(note, host, path, rendered);
+                if (this.closed || token !== this.renderToken) return;
+              }
             }
             const pairs = wholeText ? [{ originals, translations }] : pairBilingualBlocks(originals, translations, !paths.isLesson, rendered.originalLabel);
             const originalDefinitions = collectFootnoteDefinitions(originalText);
@@ -1174,6 +1188,12 @@ ${appended.join("\n\n")}`;
           }
         }
       }
+      async renderMarkdown(markdown, host, sourcePath, rendered) {
+        const component = new Component2();
+        component.load();
+        rendered.markdownComponents.add(component);
+        await MarkdownRenderer.render(this.plugin.app, markdown, host, sourcePath, component);
+      }
       async renderBlock(pairEl, language, block, fileText, sourcePath, rendered, definitions) {
         const isOriginal = language === "original";
         const code = isOriginal ? block.originalLanguage || rendered.originalLanguage : "zh";
@@ -1211,10 +1231,7 @@ ${appended.join("\n\n")}`;
         } else if (rendered.largeVolume && plainParagraph(markdown)) {
           bodyEl.createEl("p", { text: markdown });
         } else {
-          const component = new Component2();
-          component.load();
-          rendered.markdownComponents.add(component);
-          await MarkdownRenderer.render(this.plugin.app, markdown, bodyEl, sourcePath, component);
+          await this.renderMarkdown(markdown, bodyEl, sourcePath, rendered);
         }
         if (rendered.freudLanes && !isOriginal && block.primaryId) {
           this.plugin.renderLacanBacklinks?.(laneEl, block.primaryId);
@@ -2052,7 +2069,7 @@ var require_freud_study = __commonJS({
       return {
         ids,
         originalLabel: original?.originalLabel || block.originalLabel || info.originalLabel,
-        original: original ? indexTranslationSource2(originalText, freudParser2).readSegment(original.primaryId).markdown : "（补遗卷未提供原文）",
+        original: original ? indexTranslationSource2(originalText, freudParser2).readSegment(original.primaryId).markdown : "（本地尚无原文，请同步本篇）",
         ...selected,
         annotations: annotations.filter(Boolean).join("\n\n")
       };
@@ -3922,16 +3939,18 @@ var require_freud = __commonJS({
     var { bilingualPaths: bilingualPaths2 } = require_bilingual_text();
     var { INDEX_PATH } = require_freud_reading();
     var VOLUME = /^texts\/\d{2}_GW-[^/]+\/(?:(?:original|translation)\/\d{2}-[^/]+\.md|glossary\.md)$/;
-    var SUPPLEMENT = /^supplement\/19_GW-Nachtragsband_1885-1938\/(?:translation\/\d{2}-[^/]+\.md|glossary\.md)$/;
+    var SUPPLEMENT = /^supplement\/19_GW-Nachtragsband_1885-1938\/(?:(?:original|translation)\/\d{2}-[^/]+\.md|glossary\.md)$/;
     var PREFACE = /^appendices\/(?:translation\/)?GW-(\d{2})-Vorwort-der-Herausgeber\.md$/;
     var BIBLIOGRAPHY = /^appendices\/bibliography\/(?:translation\/)?GW-(\d{2})-Bibliographische-Anmerkung\.md$/;
     var isFreudPath = (path) => VOLUME.test(path) || SUPPLEMENT.test(path) || PREFACE.test(path) || BIBLIOGRAPHY.test(path) || path === INDEX_PATH || /^(?:texts|supplement|appendices(?:\/bibliography)?)\/README\.md$/.test(path) || /^知识库\/(?!README\.md$)[^/]+\.md$/.test(path) || /^术语表\/弗洛伊德全集术语表\.(?:md|csv)$/.test(path) || /^assets\/(?:gw|full)\/\d{2}-\d{3}(?:-[a-z])?\.png$/.test(path) || /^assets\/frontmatter\/Freud-\d{4}\.jpg$/.test(path) || path === "assets/freud-gesammelte-werke-16x9.png";
     function buildFreudSeminars(paths, titles) {
       if (!titles || typeof titles !== "object" || Array.isArray(titles)) throw new Error("弗洛伊德篇名目录格式无效。");
       const volumes = /* @__PURE__ */ new Map();
+      let legacySupplement = true;
       for (const path of paths) {
         if (!VOLUME.test(path) && !SUPPLEMENT.test(path)) continue;
         const [root, slug] = path.split("/");
+        if (root === "supplement" && path.includes("/original/")) legacySupplement = false;
         const [number, volume, years] = slug.split("_");
         if (volumes.has(number)) {
           if (volumes.get(number).slug !== slug) throw new Error("弗洛伊德卷号重复：" + number);
@@ -3955,7 +3974,7 @@ var require_freud = __commonJS({
         const pair = bilingualPaths2(path);
         if (!pair?.isFreud) continue;
         const { translationPath } = pair;
-        const originalPath = path.startsWith("supplement/") ? null : pair.originalPath;
+        const originalPath = legacySupplement && path.startsWith("supplement/") ? null : pair.originalPath;
         if (!paths.has(translationPath) || originalPath && !paths.has(originalPath)) {
           throw new Error("弗洛伊德原文和译文尚未成对发布：" + path);
         }
@@ -4810,7 +4829,8 @@ var require_catalog = __commonJS({
     };
     var lessonFromCatalog = (catalog, key) => {
       validateContentPath(key, catalog.collection);
-      return catalog.seminars.flatMap((seminar) => seminar.lessons).find((lesson) => lesson.key === key) || null;
+      const legacyKey = catalog.collection === "freud" && key.startsWith("supplement/");
+      return catalog.seminars.flatMap((seminar) => seminar.lessons).find((lesson) => lesson.key === key || legacyKey && lesson.translationPath === key) || null;
     };
     var createAssetIndex = (files) => {
       const assetPaths = new Set(files.filter((file) => isAssetPath(file.path)).map((file) => file.path));
@@ -17063,6 +17083,7 @@ ${section}`
   }
   lessonUpdateLabel(key) {
     const status = this.settings.projectLessonSync?.[key];
+    if (!status && key.startsWith("supplement/") && key.includes("/original/") && this.settings.projectLessonSync?.[bilingualPaths(key)?.translationPath]?.version) return "待补齐";
     if (!status?.files || this.activeLessonSync === key) return "";
     const catalog = this.projectCatalog;
     if (this.indexedCatalog !== catalog) {
@@ -17101,7 +17122,7 @@ ${section}`
       if (!seminar) throw new Error("文本清单中没有这一卷，请先更新清单。");
       const result = await engine.initializeSeminar(slug, { signal });
       const root = seminar.rootPath || `texts/${slug}`;
-      const folders = gw ? root.startsWith("supplement/") ? ["translation", "notes"] : ["original", "translation", "notes"] : ["original", "translation", "notes", "assets"];
+      const folders = gw ? ["original", "translation", "notes"] : ["original", "translation", "notes", "assets"];
       for (const folder of folders) await this.ensureFolder(`${root}/${folder}`);
       this.recordProjectSyncResult(result);
       await this.saveSettings();
@@ -17143,7 +17164,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
   async syncProjectLesson(originalPath) {
     if (this.syncInProgress) throw new Error("已有文库同步正在进行，请等待完成或取消后再试。");
     const gw = this.projectCollection === "freud";
-    const subject = !gw ? "本课原文和译文" : originalPath.startsWith("supplement/") ? "补遗译文" : "本篇原文和译文";
+    const subject = !gw ? "本课原文和译文" : originalPath.includes("/translation/") ? "本篇文本" : "本篇原文和译文";
     this.setLessonSyncPercent(originalPath, 0);
     try {
       return await this.runProjectLibraryTask(async (engine, signal) => {
@@ -17163,10 +17184,16 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
         this.settings.projectLessonSync ||= {};
         const selected = new Set(result.scopePaths);
         const files = result.catalog && Object.fromEntries(result.catalog.files.filter((file) => selected.has(file.path)).map(({ path, sha256 }) => [path, sha256]));
-        this.settings.projectLessonSync[originalPath] = skippedFiles.length ? { status: "skipped", skippedFiles, checkedAt: Date.now() } : { status: "synced", version: result.version, files, syncedAt: Date.now() };
+        const pair = gw && originalPath.startsWith("supplement/") && bilingualPaths(originalPath);
+        const syncKey = pair && selected.has(pair.originalPath) ? pair.originalPath : originalPath;
+        if (pair && syncKey === pair.originalPath) {
+          delete this.settings.projectLessonSync[pair.translationPath];
+          this.projectLessonSyncProgress?.delete(pair.translationPath);
+        }
+        this.settings.projectLessonSync[syncKey] = skippedFiles.length ? { status: "skipped", skippedFiles, checkedAt: Date.now() } : { status: "synced", version: result.version, files, syncedAt: Date.now() };
         this.recordProjectSyncResult(result);
         await this.saveSettings();
-        this.setLessonSyncPercent(originalPath, skippedFiles.length ? 0 : 100);
+        this.setLessonSyncPercent(syncKey, skippedFiles.length ? 0 : 100);
         if (!skippedFiles.length) this.refreshReadingAfterRepositorySync();
         new Notice(skippedFiles.length ? formatSkipNotice(skippedFiles) : subject + "已同步。", 12e3);
         if (result.backlinksError) new Notice("正文已保存，引用索引更新失败。" + result.backlinksError, 12e3);
@@ -19092,7 +19119,7 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
     });
     const freudPrompt = new Setting(containerEl);
     freudPrompt.settingEl.addClass("lacan-ai-global-prompt-setting");
-    freudPrompt.setName("弗洛伊德全集解读提示词").setDesc("适用于弗洛伊德各语种的中译、附录及仅有中译的补遗。").addTextArea((text) => {
+    freudPrompt.setName("弗洛伊德全集解读提示词").setDesc("适用于弗洛伊德全集正卷、附录及补遗卷的中译。").addTextArea((text) => {
       text.setValue(this.plugin.settings.segmentAiFreudPrompt || DEFAULT_FREUD_INTERPRETATION_PROMPT).setPlaceholder(DEFAULT_FREUD_INTERPRETATION_PROMPT).onChange(async (value) => {
         this.plugin.settings.segmentAiFreudPrompt = String(value || "");
         this.plugin.segmentAiController?.promptBuilder?.setFreudInterpretationPrompt?.(value);
@@ -19235,8 +19262,13 @@ var LacanLessonListBasesView = class extends ObsidianBasesView {
     const item = listEl.createEl("li", { cls: "lacan-bases-entry" });
     const main = item.createDiv("lacan-bases-entry-main");
     main.createSpan({ cls: "lacan-bases-entry-title", text: lesson.title });
-    if (lesson.originalPath) this.createActionLink(main, "原文", () => this.openDownloadedFile(lesson.originalPath));
-    else main.createSpan({ cls: "lacan-bases-sync-status", text: "仅中译" });
+    let originalPath = lesson.originalPath;
+    if (!originalPath && lesson.translationPath.startsWith("supplement/")) {
+      const local = bilingualPaths(lesson.translationPath)?.originalPath;
+      if (local && this.plugin.app.vault.getAbstractFileByPath(local) instanceof TFile) originalPath = local;
+    }
+    if (originalPath) this.createActionLink(main, "原文", () => this.openDownloadedFile(originalPath));
+    else main.createSpan({ cls: "lacan-bases-sync-status", text: "旧目录仅中译，请更新目录" });
     this.createActionLink(main, "译文", () => this.openDownloadedFile(lesson.translationPath));
     this.createActionLink(
       main,
@@ -19260,7 +19292,7 @@ var LacanLessonListBasesView = class extends ObsidianBasesView {
     const update = this.plugin.lessonUpdateLabel(key);
     if (update) main.createSpan({ cls: "lacan-bases-sync-status", text: update });
     const meta = item.createDiv("lacan-bases-entry-meta");
-    if (lesson.originalPath) meta.createSpan({ text: `原文：${lesson.originalPath}` });
+    if (originalPath) meta.createSpan({ text: `原文：${originalPath}` });
     meta.createSpan({ text: `译文：${lesson.translationPath}` });
   }
   updateSyncProgress(originalPath) {

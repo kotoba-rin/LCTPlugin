@@ -95,7 +95,7 @@ function snapshot(sourcePath, id, translationText, originalText) {
   return {
     ids,
     originalLabel: original?.originalLabel || block.originalLabel || info.originalLabel,
-    original: original ? indexTranslationSource(originalText, freudParser).readSegment(original.primaryId).markdown : "（补遗卷未提供原文）",
+    original: original ? indexTranslationSource(originalText, freudParser).readSegment(original.primaryId).markdown : "（本地尚无原文，请同步本篇）",
     ...selected, annotations: annotations.filter(Boolean).join("\n\n"),
   };
 }

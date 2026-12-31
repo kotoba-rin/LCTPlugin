@@ -23,6 +23,7 @@ PUBLIC = SITE + "/fctp-library/"
 API = SITE + "/wp-json/lctp/v1/freud"
 ORIGINAL = "texts/01_GW-I_1892-1899/original/01-Über.md"
 TRANSLATION = ORIGINAL.replace("/original/", "/translation/")
+SUPPLEMENT = "supplement/19_GW-Nachtragsband_1885-1938/original/07-Hysterie.md"
 LESSON = "texts/s1-test/translation/Leçon-01.md"
 
 # Isolated equivalents of the two source projects' tool interfaces. The test
@@ -69,7 +70,8 @@ class FreudPublicationTests(unittest.TestCase):
         self.git("config", "user.email", "test@example.invalid")
         self.write(ORIGINAL, "# Über\n")
         self.write(TRANSLATION, "# 初版\n")
-        self.write("supplement/19_GW-Nachtragsband_1885-1938/translation/07-Hysterie.md", "# 癔症\n")
+        self.write(SUPPLEMENT, "# Hysterie\n")
+        self.write(SUPPLEMENT.replace("/original/", "/translation/"), "# 癔症\n")
         for path in ("appendices/GW-01-Vorwort-der-Herausgeber.md",
                      "appendices/bibliography/GW-01-Bibliographische-Anmerkung.md"):
             self.write(path, "# Anhang\n")
@@ -218,7 +220,9 @@ class FreudPublicationTests(unittest.TestCase):
         self.assertEqual(first["source_revision"], self.revision)
         self.assertTrue(first["verified"])
         self.assertEqual((first["works"], first["cards"]), (4, 1))
-        self.assertEqual(len(first["checked"]), 8)
+        self.assertEqual(len(first["checked"]), 9)
+        self.assertIn(SUPPLEMENT, first["checked"])
+        self.assertIn(SUPPLEMENT.replace("/original/", "/translation/"), first["checked"])
         self.assertIn("references/lacan.json", first["checked"])
         self.assertEqual(self.requests[0], first["manifest_url"])
         self.assertEqual(self.requests[-2:], [first["archive_url"], API])
@@ -231,7 +235,7 @@ class FreudPublicationTests(unittest.TestCase):
 
     def test_corrupt_public_download_never_switches_latest(self):
         before = self.publish_then_edit()
-        for suffix in ("/manifest.json", "/files/" + TRANSLATION, "/project.zip"):
+        for suffix in ("/manifest.json", "/files/" + TRANSLATION, "/files/" + SUPPLEMENT, "/project.zip"):
             with self.subTest(suffix=suffix):
                 self.intercept = lambda url, data: b"!" + data[1:] if unquote(url).endswith(suffix) else data
                 with self.assertRaisesRegex(ValueError, "failed verification"):
