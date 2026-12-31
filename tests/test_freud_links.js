@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const {
-  segmentUri, readBacklinks, findFreudPath, freudLinkTarget, openFreudSegment, renderBacklinks,
+  segmentUri, readBacklinks, findFreudPath, freudLinkTarget, openFreudSegment, openBilingualSegment, renderBacklinks,
   decorateSeminarReferences,
 } = require("../src/freud-reading");
 
@@ -88,10 +88,54 @@ async function navigation() {
   vault.cachedRead = async () => "<!-- id: " + gw + " -->\n\n文中<!-- gw-alias: " + alias + " -->别名";
   await openFreudSegment(plugin, alias);
   assert.equal(states[1].state.readingPosition.segmentId, gw);
+  const originalPath = findFreudPath(vault, nb, "original");
+  vault.getAbstractFileByPath = path => path === originalPath ? null : { path };
+  vault.cachedRead = async () => "<!-- id: " + nb + " -->\n<!-- gw-type: body -->\n\n补遗译文";
+  const previews = [];
+  plugin.openFreudTranslation = (file, line) => previews.push([file.path, line]);
+  await openFreudSegment(plugin, nb);
+  await openFreudSegment(plugin, nb, "original");
+  assert.deepEqual(previews, [[paths[1], 3], [paths[1], 3]]);
+  await assert.rejects(openFreudSegment(plugin, "freud-nb-33-0999"), /未找到分段/);
+  assert.equal(previews.length, 2);
+  assert.equal(states.length, 2, "do not replace a missing original with an empty bilingual view");
   vault.cachedRead = async () => "<!-- id: " + gw + " -->\n正文\n<!-- id: " + gw + " -->\n重复";
   await assert.rejects(openFreudSegment(plugin, gw), /不唯一/);
   vault.cachedRead = async () => { workspace.activeLeaf = {}; return "<!-- id: " + gw + " -->\n\n译文"; };
   await openFreudSegment(plugin, gw);
   assert.equal(states.length, 2);
 }
-navigation().then(() => console.log("Freud reference tests passed")).catch(e => { console.error(e); process.exitCode = 1; });
+
+async function reusedTab() {
+  const editor = {};
+  const activeLeaf = { view: { contentEl: editor } };
+  const path = "texts/s19b-exemple/translation/Leçon-01.md";
+  const events = [];
+  const background = {
+    view: {
+      lessonPaths: () => ({ translationPath: path }),
+      scrollToSegment: (id, language) => { events.push([id, language]); return true; },
+    },
+    setViewState: () => assert.fail("no re-render needed"),
+  };
+  const workspace = {
+    activeLeaf, getLeavesOfType: () => [background],
+    async revealLeaf(leaf) { assert.equal(leaf, background); events.push("reveal"); },
+    setActiveLeaf(leaf, options) {
+      assert.equal(leaf, background);
+      assert.equal(options.focus, true);
+      this.activeLeaf = leaf;
+      events.push("focus");
+    },
+    getLeaf: (mode) => mode === "tab" ? { setViewState: (s) => events.push(s.state.sourcePath) } : activeLeaf,
+  };
+  const plugin = { app: { workspace }, translationInlineEditor: { isActiveWithin: el => el === editor } };
+  await openBilingualSegment(plugin, path, seminar, "translation");
+  assert.deepEqual(events, ["reveal", "focus", [seminar, "translation"]]);
+  workspace.activeLeaf = activeLeaf;
+  const next = path.replace("01.md", "02.md");
+  await openBilingualSegment(plugin, next, "s19b-02-0001", "translation");
+  assert.equal(events.at(-1), next, "use a new tab instead of replacing an inline editor");
+}
+
+navigation().then(reusedTab).then(() => console.log("Freud reference tests passed")).catch(e => { console.error(e); process.exitCode = 1; });

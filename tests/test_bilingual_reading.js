@@ -176,6 +176,42 @@ const run = async () => {
   await restoredView.setState({ sourcePath: originalPath, scrollTop: 144 });
   assert.strictEqual(restoredRoot.scrollTop, 144, "restoration must wait until the scrollable lesson body exists");
   await restoredView.onClose();
+  const hiddenRoot = new MockElement();
+  const backgroundView = new LacanBilingualReadingView({ contentEl: hiddenRoot }, plugin);
+  let visible = false;
+  hiddenRoot.getBoundingClientRect = () => ({ top: 12, bottom: 612 });
+  hiddenRoot.querySelectorAll = () => [{
+    dataset: { segmentId: "s7-01-0002", segmentIds: "s7-01-0002 s7-01-0003", language: "translation" },
+    getBoundingClientRect: () => ({ top: 312, bottom: 392, height: visible ? 80 : 0 }),
+  }];
+  const backlink = { segmentId: "s7-01-0003", language: "translation" };
+  await backgroundView.setState({ sourcePath: translationPath, readingPosition: backlink });
+  assert.deepStrictEqual(backgroundView.getState().readingPosition, backlink, "save the pending target while hidden");
+  assert.strictEqual(hiddenRoot.scrollTop, 0);
+  visible = true;
+  backgroundView.onResize();
+  assert.strictEqual(hiddenRoot.scrollTop, 300, "a backlink must locate a newly revealed seminar tab");
+  assert.strictEqual(backgroundView.pendingReadingPosition, null);
+  hiddenRoot.scrollTop = 364;
+  backgroundView.onResize();
+  assert.strictEqual(hiddenRoot.scrollTop, 364, "later resizes must not repeat the jump");
+  const lastLane = hiddenRoot.querySelectorAll()[0];
+  hiddenRoot.querySelectorAll = () => [{
+    dataset: { segmentId: "s7-01-0001", segmentIds: "s7-01-0001", language: "original" },
+    getBoundingClientRect: () => ({ top: -10, bottom: 190, height: 200 }),
+  }, lastLane];
+  let clamped = 364;
+  Object.defineProperty(hiddenRoot, "scrollTop", {
+    get: () => clamped, set: (value) => { clamped = Math.min(value, 400); },
+  });
+  assert.strictEqual(backgroundView.scrollToSegment("s7-01-0003"), true);
+  assert.strictEqual(hiddenRoot.scrollTop, 400);
+  assert.deepStrictEqual(backgroundView.getReadingPosition(), {
+    segmentId: "s7-01-0002", segmentIds: ["s7-01-0002", "s7-01-0003"], language: "translation",
+  }, "the selected paragraph at the end of a lesson takes priority over the first visible one");
+  hiddenRoot.scrollTop = 350;
+  assert.strictEqual(backgroundView.getReadingPosition().segmentId, "s7-01-0001", "scrolling releases the jump target");
+  await backgroundView.onClose();
   markdownRenders.length = 0;
   components.length = 0;
   const leaf = { contentEl: new MockElement(), openFile: async (file, options) => openedFiles.push({ path: file.path, options }) };

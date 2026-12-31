@@ -1632,6 +1632,12 @@
 }
 
 /* Cross-vault reading references. Keep the surrounding translation unchanged. */
+.lct-freud-title-zh {
+  display: block;
+  font-size: 0.85em;
+  margin-top: 0.35em;
+}
+
 .lct-freud-id {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);

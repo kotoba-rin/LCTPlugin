@@ -1535,18 +1535,19 @@ module.exports = class LacanTranslationHelper extends Plugin {
     if (!file) throw new Error("找不到研讨班课文 " + id);
     const { workspace, vault } = this.app;
     const active = workspace.activeLeaf;
+    const view = active?.view;
     const text = await vault.cachedRead(file);
     if (!this.findSegmentLocation(text, id)) throw new Error("课文中没有对应段落 " + id);
-    if (workspace.activeLeaf !== active) return;
+    if (workspace.activeLeaf !== active || active?.view !== view) return;
     const language = this.isOriginalLessonPath(file.path) ? "original" : "translation";
-    const type = LACAN_BILINGUAL_VIEW_TYPE;
-    const leaf = workspace.getLeavesOfType(type).find(({ view }) =>
-      view.lessonPaths?.()?.translationPath === file.path || view.sourcePath === file.path
-    ) || workspace.getLeaf(false);
-    if (leaf === active && leaf.view?.getViewType?.() === type
-        && leaf.view.scrollToSegment?.(id, language)) return;
-    await leaf.setViewState({ type, active: true,
-      state: { sourcePath: file.path, readingPosition: { segmentId: id, language } } });
+    return freud.openBilingualSegment(this, file.path, id, language);
+  }
+
+  async openFreudTranslation(file, line) {
+    await this.app.workspace.getLeaf(false).openFile(file, {
+      active: true, state: { mode: "preview" }, eState: { scroll: line },
+    });
+    new Notice("本库缺少这篇原文，已打开对应的中文译文。");
   }
 
   renderLacanBacklinks(host, id) {
@@ -2596,7 +2597,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       bilingualButton.setAttribute("aria-label", isBilingual
         ? (pair.isFreud ? "双语阅读：切换为中文或原文" : "双语阅读：切换为中文或法语")
         : "双语阅读：" + original + "在上，中文翻译在下");
-      if (pair.isFreud) {
+      if (pair.isFreud || pair.isLesson) {
         const jump = toolbarEl.createEl("button", { cls: "lacan-compare-button lct-go-to", text: "段号定位" });
         jump.type = "button";
         jump.addEventListener("click", () => freud.showSegmentDialog(this, Obsidian));

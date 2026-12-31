@@ -112,7 +112,7 @@ const last = "freud-02-01-1559";
 
 function fixture(chinese, extra) {
   return [
-    "# Die Traumdeutung[¹](#" + noteId + ")",
+    chinese ? '# 释梦<a href="#' + noteId + '">[注1]</a>' : "# Die Traumdeutung[¹](#" + noteId + ")",
     "<!-- source-language: de -->",
     "<!-- id: " + bodyId + " -->",
     '<a id="freud-02-01-title"></a>',
@@ -164,6 +164,7 @@ async function testNavigation() {
   await view.setState({ sourcePath: translation, segmentId: continuation });
   assert.equal(root.dataset.lctFreud, "true", root.textContent);
   assert.equal(root.scrollTop, 0);
+  assert.equal(view.getState().readingPosition.segmentId, continuation);
   root.hidden = false;
   view.onResize();
   assert.equal(root.scrollTop, 480);
@@ -197,8 +198,12 @@ async function testNavigation() {
   assert.equal(view.scrollToSegment("missing"), false);
   const title = root.querySelectorAll("h1")[0];
   assert.doesNotMatch(title.textContent, /#freud-/);
+  assert.equal(title.querySelectorAll(".lct-freud-title-zh")[0].textContent, "释梦[注1]");
   title.querySelectorAll("a")[0].listeners.click({ preventDefault() {} });
   assert.equal(root.scrollTop, 240);
+  title.querySelectorAll("a")[1].listeners.click({ preventDefault() {} });
+  assert.equal(root.scrollTop, 320);
+  assert.equal(view.getReadingPosition().language, "translation");
   assert.equal(view.scrollToSegment("freud-02-01-title"), true);
   assert.equal(root.scrollTop, 0);
   await view.setState({ sourcePath: original, readingPosition: { segmentId: noteId, language: "original" } });

@@ -68,27 +68,56 @@ function findFreudPath(vault, id, language = "translation") {
   return language === "original" ? paths.originalPath : paths.translationPath;
 }
 
+async function openBilingualSegment(plugin, path, segmentId, language) {
+  const { workspace } = plugin.app;
+  const type = "lacan-bilingual-reading";
+  const editing = (leaf) => plugin.translationInlineEditor?.isActiveWithin(leaf.view?.contentEl);
+  const matches = (leaf) => {
+    const pair = leaf.view?.lessonPaths?.();
+    return pair && [pair.translationPath, pair.originalPath].includes(path) && !editing(leaf);
+  };
+  const active = workspace.activeLeaf;
+  let leaf = active && matches(active) ? active : workspace.getLeavesOfType(type).find(matches);
+  if (leaf) {
+    // A background tab has no measurable paragraphs until Obsidian reveals it.
+    // Reuse its rendered text, especially for volumes with thousands of pairs.
+    if (leaf !== active) {
+      await workspace.revealLeaf(leaf);
+      if (!matches(leaf) || (workspace.activeLeaf !== active && workspace.activeLeaf !== leaf
+          && workspace.getMostRecentLeaf?.() !== leaf)) return;
+      // revealLeaf alone can leave keyboard shortcuts bound to the previous tab.
+      workspace.setActiveLeaf(leaf, { focus: true });
+    }
+    if (leaf.view.scrollToSegment?.(segmentId, language)) return;
+  } else {
+    leaf = workspace.getLeaf(false);
+    if (editing(leaf)) leaf = workspace.getLeaf("tab");
+  }
+  await leaf.setViewState({ type, active: true, state: {
+    sourcePath: path, readingPosition: { segmentId, language },
+  } });
+}
+
 async function openFreudSegment(plugin, id, language = "translation") {
   const { vault, workspace } = plugin.app;
   const active = workspace.activeLeaf;
   const view = active?.view;
   if (view?.freudLanes && view.scrollToSegment?.(id, language)) return;
-  const path = findFreudPath(vault, id, language);
-  const file = path && vault.getAbstractFileByPath(path);
+  const translationPath = findFreudPath(vault, id);
+  const paths = bilingualPaths(translationPath);
+  const original = paths && vault.getAbstractFileByPath(paths.originalPath);
+  const file = language === "original" && original ? original
+    : translationPath && vault.getAbstractFileByPath(translationPath);
   if (!file) throw new Error("未找到对应的弗洛伊德作品 " + id);
   const text = await vault.cachedRead(file);
-  const blocks = freudParser.parse(text, path);
+  const blocks = freudParser.parse(text, file.path);
   const matches = blocks.filter((block) => block.ids.includes(id));
   if (matches.length !== 1) throw new Error("未找到分段或段号不唯一 " + id);
   if (workspace.activeLeaf !== active || active?.view !== view) return;
-  const type = "lacan-bilingual-reading";
-  const leaf = workspace.getLeavesOfType(type).find((item) => {
-    const pair = item.view?.lessonPaths?.();
-    return pair && [pair.translationPath, pair.originalPath].includes(path);
-  }) || workspace.getLeaf(false);
-  await leaf.setViewState({ type, active: true, state: {
-    sourcePath: path, readingPosition: { segmentId: matches[0].primaryId, language },
-  } });
+  // The published supplement includes translations but omits local originals.
+  const [block] = matches;
+  if (!original) return plugin.openFreudTranslation(file, block.bodyLine ?? block.startLine);
+  return openBilingualSegment(plugin, file.path, block.primaryId, language);
 }
 
 function freudLinkTarget(element) {
@@ -227,6 +256,6 @@ function showSegmentDialog(plugin, Obsidian) {
 
 module.exports = {
   FREUD_ID, LACAN_ID, FREUD_VAULT, INDEX_PATH, PROTOCOL, segmentUri, readBacklinks,
-  renderBacklinks, openFreudSegment, findFreudPath, freudLinkTarget,
+  renderBacklinks, openBilingualSegment, openFreudSegment, findFreudPath, freudLinkTarget,
   decorateSeminarReferences, decorateFreudPreview, showSegmentDialog,
 };

@@ -134,6 +134,12 @@ async function run() {
   assert.equal(opened.at(-1).options.eState.scroll, 2);
   delete texts[article];
   await assert.rejects(() => plugin.openBilingualReading(chinese, leaf), /未找到/);
+  plugin.app.workspace.getLeaf = () => leaf;
+  const supplement = { path: "supplement/19_GW-Nachtragsband_1885-1938/translation/33-Entwurf.md" };
+  await plugin.openFreudTranslation(supplement, 114);
+  assert.deepStrictEqual(opened.at(-1), { file: supplement, options: {
+    active: true, state: { mode: "preview" }, eState: { scroll: 114 },
+  } });
   console.log("reading navigation tests passed");
 }
 

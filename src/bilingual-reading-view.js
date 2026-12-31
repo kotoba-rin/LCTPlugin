@@ -166,7 +166,7 @@ class LacanBilingualReadingView extends FileView {
   }
 
   getState() {
-    const readingPosition = this.getReadingPosition();
+    const readingPosition = this.pendingReadingPosition || this.getReadingPosition();
     return {
       ...super.getState(),
       sourcePath: this.sourcePath,
@@ -182,12 +182,18 @@ class LacanBilingualReadingView extends FileView {
     return captureBilingualReadingPosition(root);
   }
 
+  rememberJump(root, position) {
+    this.pendingReadingPosition = null;
+    this.lastJump = { scrollTop: root.scrollTop, position };
+  }
+
   scrollToSegment(segmentId, language = "translation", segmentIds = []) {
     const root = this.contentRoot();
     const id = segmentKey(segmentId);
     if (!root || !id || this.closed) return false;
     if (!this.freudLanes) {
-      return restoreBilingualReadingPosition(root, { segmentId: id, segmentIds, language });
+      return restoreBilingualReadingPosition(root, { segmentId: id, segmentIds, language },
+        (position) => this.rememberJump(root, position));
     }
     const { original, translation } = this.freudLanes;
     const preferred = language === "original" ? original : translation;
@@ -199,14 +205,11 @@ class LacanBilingualReadingView extends FileView {
     if (!rect?.height) return false;
     if (id.endsWith("-title")) root.scrollTop = 0;
     else root.scrollTop += rect.top - root.getBoundingClientRect().top;
-    this.lastJump = {
-      scrollTop: root.scrollTop,
-      position: {
-        segmentId: lane.dataset.segmentId,
-        segmentIds: lane.dataset.segmentIds.split(" "),
-        language: lane.dataset.language,
-      },
-    };
+    this.rememberJump(root, {
+      segmentId: lane.dataset.segmentId,
+      segmentIds: lane.dataset.segmentIds.split(" "),
+      language: lane.dataset.language,
+    });
     return true;
   }
 
@@ -224,15 +227,13 @@ class LacanBilingualReadingView extends FileView {
 
   restorePendingPosition() {
     const position = this.pendingReadingPosition;
-    if (position && this.scrollToSegment(position.segmentId, position.language, position.segmentIds)) {
-      this.pendingReadingPosition = null;
-    }
+    if (position) this.scrollToSegment(position.segmentId, position.language, position.segmentIds);
   }
 
   onResize() {
     super.onResize?.();
     // Restored background tabs have zero-height lanes until first revealed.
-    if (this.freudLanes && this.committedToken === this.renderToken) this.restorePendingPosition();
+    if (this.committedToken === this.renderToken) this.restorePendingPosition();
   }
 
   async setState(state = {}, result) {
@@ -276,6 +277,19 @@ class LacanBilingualReadingView extends FileView {
 
   async openMonolingual(path, options) {
     return this.plugin.openMonolingualReading(this, path, options);
+  }
+
+  renderTitle(host, title, language) {
+    const note = language && title.match(/\[([^\]]+)\]\((#freud-[\w-]+)\)|<a href="(#freud-[\w-]+)">([^<]+)<\/a>/);
+    host.textContent = note ? title.slice(0, note.index) : title;
+    if (!note) return;
+    const href = note[2] || note[3];
+    const link = host.createEl("a", { text: note[1] || note[4], attr: { href } });
+    link.addEventListener("click", (event) => {
+      if (this.scrollToSegment(href, language)) event.preventDefault();
+    });
+    const suffix = title.slice(note.index + note[0].length);
+    if (suffix) host.createSpan({ text: suffix });
   }
 
   async onOpen() {
@@ -365,19 +379,13 @@ class LacanBilingualReadingView extends FileView {
         }
         if (!wholeText) {
           const headerEl = stagingEl.createDiv({ cls: "lacan-bilingual-header" });
-          const title = [originalText, translationText].flatMap((text) => (
-            String(text).match(/^#\s+(.+)$/m)?.[1] || []
-          ))[0] || this.sourcePath.split("/").pop().replace(/\.md$/i, "");
-          const titleNote = data.isFreud && title.match(/\[([^\]]+)\]\((#freud-[\w-]+)\)|<a href="(#freud-[\w-]+)">([^<]+)<\/a>/);
-          const heading = headerEl.createEl("h1", { text: titleNote ? title.slice(0, titleNote.index) : title });
-          if (titleNote) {
-            const href = titleNote[2] || titleNote[3];
-            const link = heading.createEl("a", { text: titleNote[1] || titleNote[4], attr: { href } });
-            link.addEventListener("click", (event) => {
-              if (this.scrollToSegment(href, "original")) event.preventDefault();
-            });
-            const suffix = title.slice(titleNote.index + titleNote[0].length);
-            if (suffix) heading.createSpan({ text: suffix });
+          const [original, translation] = [originalText, translationText].map((text) => text.match(/^#\s+(.+)$/m)?.[1]);
+          const title = original || translation || this.sourcePath.split("/").pop().replace(/\.md$/i, "");
+          const heading = headerEl.createEl("h1");
+          this.renderTitle(heading, title, data.isFreud && (original ? "original" : "translation"));
+          if (data.isFreud && translation && translation !== title) {
+            const chinese = heading.createSpan({ cls: "lct-freud-title-zh", attr: { lang: "zh" } });
+            this.renderTitle(chinese, translation, "translation");
           }
         }
         const pairs = wholeText ? [{ originals, translations }]
