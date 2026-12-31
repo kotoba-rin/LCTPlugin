@@ -51,6 +51,10 @@ assert.strictEqual(buildFrenchLookup("objet, désir").isPhrase, true);
 for (const invalid of [
   "", " \n\t ", null, undefined, {}, "12345", "...", "中文译文",
   "<!-- id: s7-01-0001 -->", "s7-01-0001", "s19b-01-0001",
+  "freud-02-01-0295", "freud-nb-01-0001", "gw-bib-13-0001", "gw-ed-01-0002",
+  "supplement/19_GW-Nachtragsband_1885-1938/translation/01-Vorrede.md",
+  "appendices/bibliography/GW-01-Bibliographische-Anmerkung.md",
+  "source-language: de", "id-prefix: freud-01-07", "德文原文 Trieb",
   "id: s7-01-0001", "seminar: s7", "source-original: texts/s7/original/Leçon-01.md",
   "texts/s7/original/Leçon-01.md", "https://example.org/l’être", "app://obsidian.md/Leçon-01",
 ]) {
@@ -75,5 +79,7 @@ for (const [text, offset] of [["", 0], ["être", -1], ["être", 5], ["être", Na
   assert.strictEqual(getFrenchWordAt(text, offset), "");
 }
 assert.strictEqual(getFrenchWordAt("<!-- id: s7-01-0001 -->\nL’être était.", 24), "L’être", "metadata on another line must not disable a real French word");
+assert.strictEqual(getFrenchWordAt("freud-nb-01-0001", 3), "");
+assert.strictEqual(getFrenchWordAt("appendices/GW-01-Vorwort-der-Herausgeber.md", 3), "");
 
 console.log("French lookup text tests passed");

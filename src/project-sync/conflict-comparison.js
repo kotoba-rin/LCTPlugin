@@ -19,7 +19,7 @@ const buildComparison = ({ path, kind, baseHash, baseBytes, localBytes, upstream
 };
 
 const readComparison = async (engine, state, path) => {
-  validateContentPath(path);
+  validateContentPath(path, engine.collection);
   const conflict = state.conflicts?.find((entry) => entry.path === path);
   if (!conflict) throw new Error("这个文件已没有待处理冲突，请刷新同步报告。");
   const baseHash = conflict.baseHash || state.files[path] || null;

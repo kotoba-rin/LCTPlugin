@@ -56,6 +56,7 @@ function rest_url($path = '') { return home_url('/index.php?rest_route=/' . ltri
 function esc_html($value) { return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8'); }
 function esc_attr($value) { return esc_html($value); }
 function esc_url($value) { return esc_html($value); }
+function wp_unslash($value) { return stripslashes($value); }
 function number_format_i18n($value, $decimals = 0) { return number_format($value, $decimals); }
 function wp_die($message = '', ...$arguments) { throw new RuntimeException('denied:' . $message); }
 function dbDelta($sql) {
@@ -91,6 +92,7 @@ class StatsRequest {
     public function __construct($route, $method = 'GET') { $this->route = $route; $this->method = $method; }
     public function get_route() { return $this->route; }
     public function get_method() { return $this->method; }
+    public function get_param($key) { return null; }
 }
 
 /** An in-memory result fixture; SQL writes are captured rather than executed. */
@@ -107,6 +109,7 @@ class StatsDatabase {
     public $last_error = '';
     public $errors_suppressed = false;
     public $rows = array();
+    public $freud_hourly = array();
     public function get_charset_collate() { return 'DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'; }
     public function suppress_errors($value = true) {
         $previous = $this->errors_suppressed;
@@ -134,6 +137,9 @@ class StatsDatabase {
     public function get_var($sql) {
         $this->reads[] = $sql;
         if (preg_match('/SHOW\s+TABLES/i', $sql)) {
+            if (strpos($sql, 'fctp') !== false) {
+                return $this->table_exists ? $this->prefix . 'fctp_library_api_hourly' : null;
+            }
             return $this->table_exists ? $this->prefix . (strpos($sql, 'hourly') !== false ? 'lctp_library_api_hourly' : 'lctp_library_api_daily') : null;
         }
         throw new RuntimeException('Unexpected scalar query: ' . $sql);
@@ -147,7 +153,7 @@ class StatsDatabase {
         $rows = array_map(function ($row) {
             return $row + array('last_called_at' => '2026-11-09 16:29:00');
         }, $this->rows);
-        return lctp_test_library_stats_query($sql, $this->prefix, $rows, array());
+        return lctp_test_library_stats_query($sql, $this->prefix, $rows, array(), $this->freud_hourly);
     }
 }
 
@@ -167,6 +173,9 @@ try {
     $route = $GLOBALS['stats_routes']['lctp/v1/project/stats'] ?? null;
     check_stats(is_array($route) && $route['methods'] === 'GET', 'The statistics route must support reads only.');
     check_stats($route['permission_callback'] === 'lctp_library_stats_permission', 'The statistics route must have its own administrator permission check.');
+    $freud_route = $GLOBALS['stats_routes']['lctp/v1/freud/stats'] ?? null;
+    check_stats($freud_route['methods'] === 'GET' && $freud_route['permission_callback'] === $route['permission_callback'],
+        'The Freud report requires the same administrator-only read permission.');
     check_stats(lctp_library_stats_permission() === false, 'Anonymous visitors must not read statistics.');
     $GLOBALS['stats_admin'] = true;
     check_stats(lctp_library_stats_permission() === true, 'Administrators must be able to read statistics.');
@@ -266,6 +275,50 @@ try {
     $page = ob_get_clean();
     check_stats(strpos($page, esc_html(rest_url('lctp/v1/project'))) !== false, 'The admin page must display this site\'s actual REST URL.');
     check_stats(strpos($page, '00:00') !== false && strpos($page, '23:00') !== false, 'Hourly details must remain readable without the chart.');
+
+    // Freud starts with one independent hourly table. It must never upgrade,
+    // write, or include the other collection's daily or hourly history.
+    $lacan_options = $GLOBALS['stats_options'];
+    $GLOBALS['wpdb']->queries = array();
+    $server->headers = array();
+    foreach (array(200, 304, 503) as $status) {
+        $response = new WP_REST_Response(null, $status, array('ETag' => '"freud"'));
+        lctp_library_stats_track(false, $response, new StatsRequest('/LCTP/v1/Freud/'), $server);
+        check_stats(!$server->headers && $response->get_headers()['ETag'] === '"freud"', 'Freud cache validation must remain unchanged.');
+    }
+    check_stats(count($GLOBALS['stats_ddl']) === 3 && strpos($GLOBALS['stats_ddl'][2], 'custom_fctp_library_api_hourly') !== false,
+        'Only the Freud hourly table is installed once when the new endpoint is used.');
+    check_stats(get_option('fctp_library_stats_schema') === '2' && !array_diff_assoc($lacan_options, $GLOBALS['stats_options']),
+        'The new collection has its own installation state and preserves existing options.');
+    lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/freud', 'HEAD'), $server);
+    lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/freuds'), $server);
+    lctp_library_stats_track(false, new WP_REST_Response(null, 401), new StatsRequest('/lctp/v1/freud/stats'), $server);
+    check_stats($server->headers === array('Cache-Control' => 'private, no-store'), 'Freud permission errors must never be publicly cached.');
+    check_stats(count($GLOBALS['wpdb']->queries) === 3, 'Only exact, external GET calls to the Freud metadata route count.');
+    foreach ($GLOBALS['wpdb']->queries as $sql) {
+        check_stats(strpos($sql, 'INSERT INTO custom_fctp_library_api_hourly ') !== false && strpos($sql, 'lctp_library') === false,
+            'A Freud request must only touch the separate table.');
+    }
+    $GLOBALS['wpdb']->freud_hourly = array(
+        array('request_date' => '2026-11-10', 'request_hour' => 0, 'status_code' => 304, 'request_count' => 7, 'last_called_at' => '2026-11-09 16:05:00'),
+    );
+    $freud_response = call_user_func($freud_route['callback'], new StatsRequest('/lctp/v1/freud/stats'));
+    $freud = $freud_response->get_data();
+    check_stats($freud_response->get_headers()['Cache-Control'] === 'private, no-store' && $freud['endpoint'] === rest_url('lctp/v1/freud'),
+        'The private Freud report identifies the correct public endpoint.');
+    check_stats($freud['summary']['total'] === 7 && $freud['range']['legacy_requests'] === 0 && $freud['daily'][0]['total'] === 7
+        && $freud['hourly'][0]['not_modified'] === 7, 'Freud aggregates must exclude all Lacan rows.');
+    check_stats(lctp_library_stats_read() === $stats, 'Freud counts must never appear in the Lacan report.');
+    $_GET = array('page' => 'lctp-library-stats-plugin', 'collection' => 'freud', 'start' => '2026-11-09', 'end' => '2026-11-10');
+    ob_start();
+    lctp_library_stats_page();
+    $page = ob_get_clean();
+    $_GET = array();
+    check_stats(strpos($page, esc_html(rest_url('lctp/v1/freud'))) !== false && strpos($page, 'name="collection" value="freud"') !== false,
+        'The selected collection must persist when applying dates.');
+    check_stats(strpos($page, 'collection=lacan&amp;start=2026-11-09&amp;end=2026-11-10') !== false
+        && strpos($page, 'collection=freud&amp;start=2026-11-10&amp;end=2026-11-10') !== false,
+        'Switching collections preserves dates and quick ranges preserve the selected collection.');
 
     $GLOBALS['stats_admin'] = false;
     $reads_before = count($GLOBALS['wpdb']->reads);

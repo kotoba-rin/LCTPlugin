@@ -1,6 +1,8 @@
 const nodePath = require("path");
 const { validateContentPath, validateVersion, HASH_RE, isKnowledgePath, validateKnowledgeEntries } = require("./validation");
 
+const { buildFreudSeminars } = require("./freud");
+
 const LESSON_PATH = /^texts\/([^/]+)\/(original|translation)\/((?:Leçon|Lecon|lesson)-(\d+)\.md)$/i;
 const ASSET_EXTENSION = /\.(?:jpe?g|png|gif|svg|webp|avif|bmp|tiff?|emf|wmf|pdf)$/i;
 const isAssetPath = (path) => typeof path === "string" && ASSET_EXTENSION.test(path);
@@ -11,10 +13,7 @@ const seminarIdentity = (slug) => {
   return { code, order: Number.isFinite(number) ? number + (code === "s19b" ? 0.5 : 0) : Number.MAX_SAFE_INTEGER };
 };
 
-const buildCatalog = (manifest, latest) => {
-  const sourceRevision = latest.source_revision ?? null;
-  if (sourceRevision !== null && (typeof sourceRevision !== "string" || sourceRevision.length > 128)) throw new Error("文库来源版本记录无效。");
-  const paths = new Set(manifest.files.map((file) => validateContentPath(file.path)));
+const buildLacanSeminars = (paths) => {
   const translations = new Map();
   for (const path of paths) {
     const match = path.match(LESSON_PATH);
@@ -39,6 +38,14 @@ const buildCatalog = (manifest, latest) => {
   }
   const values = [...seminars.values()].sort((a, b) => a.order - b.order || a.slug.localeCompare(b.slug));
   for (const seminar of values) seminar.lessons.sort((a, b) => a.lessonNumber - b.lessonNumber || a.originalPath.localeCompare(b.originalPath));
+  return values;
+};
+
+const buildCatalog = (manifest, latest) => {
+  const sourceRevision = latest.source_revision ?? null;
+  if (sourceRevision !== null && (typeof sourceRevision !== "string" || sourceRevision.length > 128)) throw new Error("文库来源版本记录无效。");
+  const paths = new Set(manifest.files.map((file) => validateContentPath(file.path, manifest.collection)));
+  const values = manifest.collection === "freud" ? buildFreudSeminars(paths, manifest.freud_titles) : buildLacanSeminars(paths);
   const files = manifest.files.map(({ path, size, sha256 }) => ({ path,
     ...(size === undefined ? {} : { size }), ...(sha256 === undefined ? {} : { sha256 }) }));
   const metadata = validateKnowledgeEntries(manifest.knowledge_entries, files);
@@ -47,17 +54,18 @@ const buildCatalog = (manifest, latest) => {
     .map((file) => ({ path: file.path, title: nodePath.posix.basename(file.path).replace(/\.md$/i, ""), tags: [], excerpt: "" })))
     .map((entry) => ({ ...entry, key: entry.path, aliases: entry.aliases || [], ...byPath.get(entry.path) }))
     .sort((a, b) => a.title.localeCompare(b.title, "zh-CN") || a.path.localeCompare(b.path));
-  return { version: validateVersion(latest.version), sourceRevision, files, knowledgeEntries, knowledgeMetadataAvailable: metadata !== undefined,
+  return { collection: manifest.collection ?? "lacan", version: validateVersion(latest.version), sourceRevision, files, knowledgeEntries, knowledgeMetadataAvailable: metadata !== undefined,
     lessonCount: values.reduce((count, seminar) => count + seminar.lessons.length, 0), seminars: values };
 };
 
 const catalogCache = (manifest, latest, endpointUrl) => ({ schema_version: 2, endpoint_url: endpointUrl,
+  ...(manifest.collection === "freud" ? { collection: "freud", freud_titles: manifest.freud_titles } : {}),
   version: latest.version, source_revision: latest.source_revision || null,
   files: manifest.files.map(({ path, size, sha256 }) => ({ path, size, sha256 })),
   ...(manifest.knowledge_entries === undefined ? {} : { knowledge_entries: manifest.knowledge_entries }) });
 
-const readCatalogCache = (value, endpointUrl) => {
-  if (![1, 2].includes(value?.schema_version) || value.endpoint_url !== endpointUrl) return null;
+const readCatalogCache = (value, endpointUrl, collection = "lacan") => {
+  if (![1, 2].includes(value?.schema_version) || value.endpoint_url !== endpointUrl || (value.collection ?? "lacan") !== collection) return null;
   if (!Array.isArray(value.files) || value.files.length < 1 || value.files.length > 25000
     || (value.source_revision !== null && (typeof value.source_revision !== "string" || value.source_revision.length > 128))) {
     throw new Error("本地文库目录缓存损坏，请刷新文库目录。");
@@ -68,9 +76,9 @@ const readCatalogCache = (value, endpointUrl) => {
   return buildCatalog(value, value);
 };
 
-const lessonFromCatalog = (catalog, originalPath) => {
-  validateContentPath(originalPath);
-  return catalog.seminars.flatMap((seminar) => seminar.lessons).find((lesson) => lesson.originalPath === originalPath) || null;
+const lessonFromCatalog = (catalog, key) => {
+  validateContentPath(key, catalog.collection);
+  return catalog.seminars.flatMap((seminar) => seminar.lessons).find((lesson) => lesson.key === key) || null;
 };
 
 const createAssetIndex = (files) => {

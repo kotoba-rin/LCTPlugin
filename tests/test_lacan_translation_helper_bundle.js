@@ -186,8 +186,8 @@ assert.match(
 );
 assert.match(
   source,
-  /new InterpretationPromptBuilder\(\{\s*interpretationPrompt:\s*this\.settings\.segmentAiPrompt[\s\S]{0,80}\}\)/,
-  "the runtime should build every conversation from the global prompt"
+  /new InterpretationPromptBuilder\(\{\s*interpretationPrompt:\s*this\.settings\.segmentAiPrompt,\s*freudInterpretationPrompt:\s*this\.settings\.segmentAiFreudPrompt[\s\S]{0,100}\}\)/,
+  "the runtime should use the two separately configured collection prompts"
 );
 assert.match(
   source,

@@ -1,4 +1,4 @@
-const { PROMPT_VERSION } = require("./prompt-builder");
+const { promptVersionForContext } = require("./prompt-builder");
 
 const SESSION_FIELDS = [
   "segmentKey",
@@ -37,7 +37,7 @@ class InterpretationSessionStore {
     return record ? { ...record } : undefined;
   }
 
-  evaluate(context, promptVersion = PROMPT_VERSION) {
+  evaluate(context, promptVersion = promptVersionForContext(context)) {
     const segmentKey = segmentKeyFor(context);
     const record = this.find(segmentKey);
     if (!record) {

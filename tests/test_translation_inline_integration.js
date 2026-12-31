@@ -159,6 +159,35 @@ async function run() {
   book.files.delete(french);
   await assert.rejects(book.editor.saveSegment(bookSnapshot, "不应保存"), /找不到对应/);
 
+  for (const [path, id] of [
+    ["texts/01_GW-I_1892-1899/translation/01-Studien.md", "freud-01-01-0001"],
+    ["supplement/19_GW-Nachtragsband_1885-1938/translation/01-Bericht.md", "freud-nb-01-0001"],
+    ["appendices/translation/GW-01-Vorwort-der-Herausgeber.md", "gw-ed-01-0001"],
+    ["appendices/bibliography/translation/GW-01-Bibliographische-Anmerkung.md", "gw-bib-01-0001"],
+  ]) {
+    const gw = setup();
+    const pathOriginal = path.replace("/translation/", path.startsWith("appendices/") ? "/" : "/original/");
+    const source = "<!-- id: " + id + " -->\n<!-- gw-order: 1 -->\n\n旧译文。\n";
+    gw.files.set(path, new TFile(path));
+    gw.texts.set(path, source);
+    if (!path.startsWith("supplement/")) {
+      gw.files.set(pathOriginal, new TFile(pathOriginal));
+      gw.texts.set(pathOriginal, "Original");
+    }
+    const snapshot = await gw.editor.readSegment(path, id);
+    assert.strictEqual(snapshot.markdown, "旧译文。");
+    await gw.editor.saveSegment(snapshot, "新译文。");
+    assert.strictEqual(gw.texts.get(path), source.replace("旧译文。", "新译文。"));
+    assert.deepStrictEqual(gw.calls.processed, [path]);
+    await assert.rejects(gw.editor.readSegment(pathOriginal, id), /只能编辑中文/);
+    const host = new Element();
+    gw.plugin.bindTranslationBlockEditing(host, path, id);
+    assert.ok(host.listeners.has("dblclick"));
+    const originalHost = new Element();
+    gw.plugin.bindTranslationBlockEditing(originalHost, pathOriginal, id);
+    assert.ok(!originalHost.listeners.has("dblclick"));
+  }
+
   const imagePaste = setup();
   assert.strictEqual(typeof imagePaste.editor.saveImage, "function", "inline editing must accept clipboard images through the Obsidian attachment integration");
   const imageBytes = new Uint8Array([137, 80, 78, 71]).buffer;

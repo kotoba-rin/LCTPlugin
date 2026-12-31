@@ -1,4 +1,4 @@
-const { readBytes, digest, readState } = require("./transactions");
+const { readBytes, digest } = require("./transactions");
 const { referencedAssets, createAssetIndex } = require("./catalog");
 const { checkCancelled } = require("./downloads");
 const { isKnowledgePath, decodeText } = require("./validation");
@@ -7,7 +7,7 @@ const labels = { not_synced: "未同步", synced: "已同步", update: "有更�
 
 const getKnowledgeEntryStatuses = async (engine, catalog, { signal } = {}) => {
   checkCancelled(signal);
-  const state = await readState(engine.storage, `${engine.stateDir}/state.json`);
+  const state = await engine.readSyncState();
   const files = catalog.files || catalog.knowledgeEntries || [];
   const remote = new Map(files.map((file) => [file.path, file]));
   const assetIndex = createAssetIndex(files);

@@ -1100,6 +1100,34 @@ const run = async () => {
       { sourcePath: translationPath, segmentId: "s8-01-0001" },
       { sourcePath: originalPath, segmentId: "s8-01-0001" },
     ], "original analysis must keep original and translation navigation distinct");
+    const editorialPath = "appendices/bibliography/GW-01-Bibliographische-Anmerkung.md";
+    const editorialTranslation = editorialPath.replace("/GW-", "/translation/GW-");
+    const editorialActions = new MockElement();
+    originalView.renderWorkspaceActions(editorialActions, {
+      ...originalConversation, sourcePath: editorialPath, requestedId: "gw-bib-01-0001",
+      originalLabel: "德语原文", originalAvailable: true,
+    });
+    const editorialButtons = editorialActions.children[0].children;
+    assert.deepStrictEqual(editorialButtons.map((button) => button.textContent), ["译文", "德语原文", "重新解析"]);
+    for (const button of editorialButtons.slice(0, 2)) button.listeners.click({ preventDefault() {} });
+    assert.deepStrictEqual(originalNavigation.slice(-2), [
+      { sourcePath: editorialTranslation, segmentId: "gw-bib-01-0001" },
+      { sourcePath: editorialPath, segmentId: "gw-bib-01-0001" },
+    ]);
+    for (const originalLabel of ["英语原文", "西班牙语原文", "法语原文"]) {
+      const translatedActions = new MockElement();
+      originalView.renderWorkspaceActions(translatedActions, {
+        ...workspaceConversation, sourcePath: "texts/01_GW-I_1892-1899/translation/02-Charcot.md",
+        originalLabel, originalAvailable: true,
+      });
+      assert.equal(translatedActions.children[0].children[1].textContent, originalLabel);
+    }
+    const supplementActions = new MockElement();
+    originalView.renderWorkspaceActions(supplementActions, {
+      ...workspaceConversation, sourcePath: "supplement/19_GW-Nachtragsband_1885-1938/translation/01-Bericht.md",
+      originalAvailable: false, status: "completed",
+    });
+    assert.deepStrictEqual(supplementActions.children[0].children.map((button) => button.textContent), ["译文", "重新解读"]);
     const originalIdentityRoot = new MockElement();
     originalView.renderWorkspaceIdentity(originalIdentityRoot, originalConversation);
     assert.ok(originalIdentityRoot.children.find((child) => child.className === "lacan-ai-profile-line").textContent.startsWith("原文解析"));

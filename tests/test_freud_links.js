@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const {
   segmentUri, readBacklinks, findFreudPath, freudLinkTarget, openFreudSegment, openBilingualSegment, renderBacklinks,
-  decorateSeminarReferences,
+  decorateSeminarReferences, protocolSegmentId, findFreudLesson,
 } = require("../src/freud-reading");
 
 const gw = "freud-02-01-0295";
@@ -50,14 +50,25 @@ const vault = {
   getAbstractFileByPath: path => ({ path }),
   cachedRead: async () => "<!-- id: " + gw + " -->\n\n译文",
 };
+const catalog = { seminars: [{ lessons: paths.map(translationPath => ({ translationPath })) }] };
 for (const [i, id] of [gw, nb, "gw-bib-01-0005", "gw-ed-01-0005"].entries()) {
+  assert.equal(findFreudLesson(catalog, id), catalog.seminars[0].lessons[i]);
   assert.equal(findFreudPath(vault, id), paths[i]);
   const original = paths[i].replace("/translation/", i < 2 ? "/original/" : "/");
   assert.equal(findFreudPath(vault, id, "original"), original);
   assert.deepEqual(freudLinkTarget({ getAttribute: () => original + "#" + id }), { id, language: "original" });
 }
+assert.equal(findFreudLesson(null, gw), null);
+assert.equal(findFreudLesson(catalog, seminar), null);
+assert.equal(findFreudLesson({ seminars: [...catalog.seminars, ...catalog.seminars] }, gw), null);
+assert.deepEqual(freudLinkTarget({ getAttribute: () => "app://obsidian.md/texts%2F02_GW%2Foriginal%2Fx.md#" + gw }),
+  { id: gw, language: "original" });
 assert.equal(freudLinkTarget({ getAttribute: () => "https://example.org/#" + gw }), null);
 assert.equal(freudLinkTarget({ getAttribute: () => "obsidian://open?vault=other#^" + gw }), null);
+for (const path of ["notes/freud-02-01", "texts/02_GW-II/notes/freud-02-01.md", "appendices%2Fnotes%2Ffreud-02-01"]) {
+  assert.equal(freudLinkTarget({ getAttribute: () => path + "#" + gw }), null, "reading notes must open their own headings");
+}
+assert.equal(protocolSegmentId("obsidian://open?vault=Freud-Chinese-Translation-Project&file=notes%2Ffreud-02-01.md#" + gw), null);
 assert.deepEqual(freudLinkTarget({
   getAttribute: () => "#" + gw, closest: () => ({ dataset: { lctFreudLanguage: "original" } }),
 }), { id: gw, language: "original" });
@@ -67,6 +78,12 @@ const hrefs = [
   "obsidian://open?vault=Other&file=" + encodeURIComponent(paths[0] + "#^" + gw),
   "obsidian://open?vault=Freud-Chinese-Translation-Project&file=" + encodeURIComponent(paths[0] + "#^oops"),
 ];
+assert.deepEqual(hrefs.map(protocolSegmentId), [gw, gw, null, null]);
+assert.equal(protocolSegmentId(segmentUri(seminar)), seminar);
+assert.equal(protocolSegmentId(segmentUri(seminar).replace(seminar, gw)), null);
+assert.equal(protocolSegmentId(segmentUri(gw).replace("obsidian:", "https:")), null);
+assert.equal(protocolSegmentId(segmentUri(gw).replace(gw, "file.md")), null);
+assert.equal(protocolSegmentId("obsidian://open?vault=Freud-Chinese-Translation-Project&file=x.md#^" + gw), gw);
 const anchors = hrefs.map(href => ({
   href, textContent: "《释梦》· 释梦与梦的意义",
   getAttribute(key) { return this[key]; }, setAttribute(key, value) { this[key] = value; },

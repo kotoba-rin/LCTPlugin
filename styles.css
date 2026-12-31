@@ -1666,3 +1666,80 @@
 @media print {
   .lct-backlinks { display: none; }
 }
+
+.lct-library-tabs {
+  display: flex;
+  align-items: center;
+  gap: 1.2em;
+  margin: 0 8px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.lct-library-tabs button.lct-library-tab {
+  height: auto;
+  padding: 5px 2px 9px;
+  color: var(--text-muted);
+  background: transparent;
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-medium);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.lct-library-tabs button.lct-library-tab:hover {
+  color: var(--text-normal);
+}
+
+.lct-library-tabs button.lct-library-tab[aria-selected="true"] {
+  color: var(--text-accent);
+  border-bottom-color: var(--interactive-accent);
+}
+
+.lct-library-tabs button.lct-library-tab:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+}
+
+.lacan-bases-catalog-status .lacan-bases-link {
+  margin-inline-start: 1em;
+}
+
+.lacan-bases-entry-meta, .lacan-bases-entry-title, .lacan-bases-group-title {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.lacan-bases-entry-meta > span {
+  max-width: 100%;
+}
+
+.lacan-bases-sync-status {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.bases-toolbar > .lct-library-tabs {
+  margin: 0 auto 0 0;
+  border-bottom: 0;
+  align-self: stretch;
+}
+
+.bases-toolbar > .lct-library-tabs button.lct-library-tab {
+  align-self: stretch;
+  padding: 0 3px;
+  white-space: nowrap;
+}
+
+.lacan-segment-note-actions[data-lct-study] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px;
+}
+
+.lacan-segment-note-actions[data-lct-study] .lacan-segment-ai-control {
+  margin: 0;
+}

@@ -1,5 +1,7 @@
 const { buildFrenchLookup, getFrenchWordAt } = require("./french-lookup-text");
 const { readPdfTextLayer } = require("./pdf-lookup-text");
+const { bilingualPaths } = require("./bilingual-text");
+const { freudLanguages } = require("./freud-parser");
 
 const EXCLUDED_TARGETS = ".lacan-french-lookup, .view-header, .inline-title, .cm-gutters, .modal-container, .setting-item, button, input, textarea, select, .lacan-segment-ai-control, .lacan-segment-note-actions, .lacan-translation-inline-editor";
 
@@ -158,11 +160,36 @@ class FrenchLookupPopup {
     return containingView;
   }
 
+  allowsEditorLookup(view = this.activeView()) {
+    const path = view?.file?.path || "";
+    const pair = bilingualPaths(path);
+    if (pair?.isFreud) {
+      // Translations repeat the source-language declaration of their original.
+      if (path !== pair.originalPath) return false;
+      const source = view.getViewData?.() || view.editor?.getValue?.() || view.data || "";
+      return freudLanguages(source)?.originalLanguage === "fr";
+    }
+    if (/^(?:texts\/\d{2}_GW-|supplement\/|appendices\/|术语表\/弗洛伊德全集术语表\.)/.test(path)) return false;
+    if (path.startsWith("知识库/")) {
+      if (this.plugin.projectCatalogs?.freud?.knowledgeEntries?.some(entry => entry.path === path)) return false;
+      const tags = this.plugin.app.metadataCache?.getFileCache?.(view.file)?.frontmatter?.tags;
+      if (Array.isArray(tags) && tags.some(tag => /^GW\//i.test(tag))) return false;
+    }
+    return true;
+  }
+
   allowedTarget(target, view) {
     const element = asElement(target);
     if (!element || !view?.containerEl?.contains(element) || element.closest?.(EXCLUDED_TARGETS)) return false;
     // Only the PDF text layer is readable text; its toolbar and annotations are UI.
     if (view.getViewType?.() === "pdf" && !element.closest?.(".textLayer")) return false;
+    if (view.getViewType?.() === "markdown" && !this.allowsEditorLookup(view)) return false;
+    if (view.getViewType?.() === "lacan-bilingual-reading" && bilingualPaths(view.sourcePath || view.file?.path)?.isFreud) {
+      // The active file may be the translation. Each rendered passage carries its own language.
+      const lane = element.closest?.(".lacan-bilingual-language");
+      if (lane?.getAttribute("lang") !== "fr" || !lane.matches(".is-original")
+          || !element.closest?.(".lacan-bilingual-content")) return false;
+    }
     const editable = element.closest?.("[contenteditable='true']");
     return !editable || Boolean(element.closest?.(".cm-content"));
   }
@@ -177,6 +204,9 @@ class FrenchLookupPopup {
     let rect = null;
     if (selection?.rangeCount && !selection.isCollapsed) {
       const range = selection.getRangeAt(0);
+      if (selection.rangeCount > 1 || (view.getViewType?.() === "lacan-bilingual-reading"
+          && asElement(range.startContainer)?.closest?.(".lacan-bilingual-language")
+            !== asElement(range.endContainer)?.closest?.(".lacan-bilingual-language"))) return null;
       if (this.allowedTarget(range.startContainer, view) && this.allowedTarget(range.endContainer, view)) {
         text = selection.toString();
         if (view.getViewType?.() === "pdf") {
@@ -209,7 +239,7 @@ class FrenchLookupPopup {
       }
     }
     const editor = view.editor;
-    if (!text && editor) {
+    if (!text && editor && view.getViewType?.() === "markdown" && this.allowsEditorLookup(view)) {
       text = editor.getSelection?.() || "";
       const cursor = editor.getCursor?.();
       if (cursor) {

@@ -1,4 +1,5 @@
 const { segmentKeyFor } = require("./session-store");
+const { bilingualPaths } = require("../src/bilingual-text");
 
 const ACTIVE_STATUSES = new Set([
   "resolving",
@@ -39,10 +40,21 @@ const normalizeProjectTranslations = (values) => (
   .map((value) => ({
     primaryId: String(value.primaryId || ""),
     ids: (Array.isArray(value.ids) ? value.ids : []).map(String),
-    markdown: String(value.markdown || ""),
+    markdown: [
+      String(value.markdown || ""),
+      ...(Array.isArray(value.relatedNotes) ? value.relatedNotes : [])
+        .filter((note) => note?.primaryId && note?.markdown)
+        .map((note) => `**${note.primaryId}**\n\n${note.markdown}`),
+    ].join("\n\n"),
     sourcePath: String(value.sourcePath || ""),
   }))
   .filter((value) => value.markdown.trim());
+
+const freudSourceMetadata = (context) => context.reference.collection === "freud" ? {
+  originalLabel: context.reference.originalLabel,
+  originalAvailable: context.availability.originalAvailable,
+  translationAvailable: context.analysisMode !== "original" || context.alignedTranslations.length > 0,
+} : {};
 
 const normalizeMessage = (value, idFactory) => {
   if (!value || typeof value !== "object") {
@@ -114,6 +126,8 @@ class InterpretationWorkspaceStore {
       .filter(Boolean);
     const status = String(value.status || "completed");
     const sourcePath = String(value.sourcePath || segmentKey.split("::")[0] || "");
+    const paths = bilingualPaths(sourcePath);
+    const isOriginal = paths ? sourcePath === paths.originalPath : /\/original\//i.test(sourcePath);
     const interruptedByRestart = ACTIVE_STATUSES.has(status);
     if (interruptedByRestart) {
       for (const message of messages) {
@@ -127,8 +141,13 @@ class InterpretationWorkspaceStore {
       title: String(value.title || value.requestedId || segmentKey).trim(),
       segmentKey,
       sourcePath,
-      analysisMode: /\/original\//i.test(sourcePath) ? "original" : "interpretation",
-      projectTranslations: /\/original\//i.test(sourcePath)
+      analysisMode: isOriginal ? "original" : "interpretation",
+      ...(paths?.isFreud ? {
+        originalLabel: String(value.originalLabel || "原文"),
+        originalAvailable: value.originalAvailable ?? !sourcePath.startsWith("supplement/"),
+        translationAvailable: value.translationAvailable !== false,
+      } : {}),
+      projectTranslations: isOriginal
         ? normalizeProjectTranslations(value.projectTranslations)
         : [],
       requestedId: String(
@@ -247,6 +266,7 @@ class InterpretationWorkspaceStore {
       segmentKey: segmentKeyFor(context),
       sourcePath,
       analysisMode,
+      ...freudSourceMetadata(context),
       projectTranslations: analysisMode === "original"
         ? normalizeProjectTranslations(context.alignedTranslations)
         : [],
@@ -525,6 +545,7 @@ const workspaceError = (code, message) => {
 
 module.exports = {
   ACTIVE_STATUSES,
+  freudSourceMetadata,
   InterpretationWorkspaceStore,
   normalizeMaxOpenSessions,
   normalizeProjectTranslations,

@@ -1,5 +1,9 @@
 const { createHash } = require("crypto");
 
+const { isFreudPath } = require("./freud");
+const { INDEX_PATH } = require("../freud-reading");
+
+const DEFAULT_FREUD_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/freud";
 const DEFAULT_PROJECT_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/project";
 const CONTENT_ROOTS = new Set(["texts", "知识库", "术语表", "assets"]);
 const ROOT_FILES = new Set(["README.md", "LICENSE", "LICENSE.md", "NOTICE.md"]);
@@ -23,7 +27,7 @@ const decodeText = (bytes) => {
     return text.includes("\0") ? null : text;
   } catch { return null; }
 };
-const isTextPath = (path) => /\.(?:md|txt|csv)$/i.test(path) || path === "LICENSE";
+const isTextPath = (path) => /\.(?:md|txt|csv)$/i.test(path) || path === "LICENSE" || path === INDEX_PATH;
 const sha256 = (value) => createHash("sha256").update(asBytes(value)).digest("hex");
 const encodeJson = (value) => Buffer.from(JSON.stringify(value, null, 2));
 const parseJson = (value, label) => {
@@ -34,7 +38,7 @@ const validateVersion = (value) => {
   if (typeof value !== "string" || !VERSION_RE.test(value)) throw new Error("无效的文库版本号。");
   return value;
 };
-const validateContentPath = (value) => {
+const validateContentPath = (value, collection = "lacan") => {
   if (typeof value !== "string" || !value || value.length > 700 || value.includes("\\") || value.normalize("NFC") !== value) throw new Error("无效的文库文件路径。");
   const parts = value.split("/");
   for (const part of parts) {
@@ -44,7 +48,10 @@ const validateContentPath = (value) => {
     }
   }
   if (parts.length === 1 && ROOT_FILES.has(value)) return value;
-  if (parts.length < 2 || !CONTENT_ROOTS.has(parts[0]) || !EXTENSIONS.has(value.split(".").pop().toLowerCase())) {
+  const allowed = collection === "freud" ? isFreudPath(value)
+    : collection === "lacan" && parts.length >= 2 && CONTENT_ROOTS.has(parts[0]) && !/^texts\/\d{2}_GW-/i.test(value)
+      && EXTENSIONS.has(value.split(".").pop().toLowerCase());
+  if (!allowed) {
     throw new Error(`同步清单包含未授权文件：${value}`);
   }
   return value;
@@ -99,14 +106,15 @@ const validateLatest = (value, endpointUrl) => {
   }
   return latest;
 };
-const validateManifest = (value, latest, endpointUrl) => {
+const validateManifest = (value, latest, endpointUrl, collection = "lacan") => {
+  if ((value?.collection ?? "lacan") !== collection) throw new Error("文库类型与所选目录不一致，已停止同步。");
   if (value?.schema_version !== 1 || value.version !== latest.version || !Array.isArray(value.files) || value.files.length !== latest.file_count) {
     throw new Error("文库文件清单与发布版本不一致。");
   }
   let total = 0;
   const names = new Map();
   const files = value.files.map((file) => {
-    const path = validateContentPath(file?.path);
+    const path = validateContentPath(file?.path, collection);
     const key = path.normalize("NFC").toLocaleLowerCase("en-US");
     if (names.has(key)) throw new Error(`文库路径重复或在 Windows 上冲突：${path}`);
     names.set(key, path);
@@ -131,4 +139,4 @@ const validateManifest = (value, latest, endpointUrl) => {
   return { ...value, files, total_size: total, ...(knowledgeEntries === undefined ? {} : { knowledge_entries: knowledgeEntries }) };
 };
 
-module.exports = { DEFAULT_PROJECT_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
+module.exports = { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };

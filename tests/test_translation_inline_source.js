@@ -1,5 +1,6 @@
 const assert = require("assert");
 const { SegmentParser } = require("../segment-ai/segment-parser");
+const { freudParser } = require("../src/freud-parser");
 const {
   indexTranslationSource,
   readTranslationSegment,
@@ -180,4 +181,58 @@ for (const metadata of [anchor, pages, "<!-- source-pages: 7 -->"]) {
 const oldStyle = `<!-- id: s8-01-0001 -->\n${anchor}\n${pages}\n正文。`;
 assert.strictEqual(readTranslationSegment(oldStyle, "s8-01-0001").markdown, `${anchor}\n${pages}\n正文。`,
   "the seminar editor keeps its existing rules");
+const aliasedBody = '第一句。<!-- gw-alias: freud-01-05-0958 -->第二句。<a href="#freud-01-05-0959">[注8]</a>';
+const head = "> [注8](#freud-01-05-0409) 这是原注。";
+const continuation = "> 原注接下来的内容。";
+for (const newline of ["\n", "\r\n"]) {
+  const source = [
+    "<!-- id: freud-01-05-0409 -->", "<!-- gw-pages: 142 -->", "<!-- gw-order: 23 -->", "<!-- gw-type: body -->",
+    aliasedBody, "[[notes/freud-01-05#freud-01-05-0409|阅读笔记]]", "",
+    "<!-- id: freud-01-05-0959 -->", "<!-- gw-note-anchor: freud-01-05-0409 -->", "<!-- gw-type: note -->",
+    head, ">", "> [[notes/freud-01-05#freud-01-05-0959|阅读笔记]]", ">",
+    "> <!-- id: freud-01-05-0960 -->", "> <!-- gw-note-head: freud-01-05-0959 -->",
+    "> <!-- gw-note-anchor: freud-01-05-0409 -->", "> <!-- gw-type: note -->",
+    continuation, ">", "> [[notes/freud-01-05#freud-01-05-0960|阅读笔记]]", "",
+    "<!-- id: freud-01-05-0410 -->", "后段。 ^freud-01-05-0410",
+  ].join(newline);
+  const index = indexTranslationSource(source, freudParser);
+  assert.strictEqual(index.markers.length, 4);
+  const alias = index.readSegment("freud-01-05-0958");
+  assert.strictEqual(alias.primaryId, "freud-01-05-0409");
+  assert.strictEqual(alias.markdown, aliasedBody.replace(/<!--.*?-->/, ""));
+  assert.strictEqual(alias.startLine, 4);
+  for (const [id, before, after] of [
+    ["freud-01-05-0958", "第一句", "改过的第一句"], ["freud-01-05-0409", "第二句", "再改第二句"],
+    ["freud-01-05-0959", head, head.replace("原注", "修改后的原注")],
+    ["freud-01-05-0960", continuation, "> 修改后的续注。"], ["freud-01-05-0410", "后段。", "修改后的后段。"],
+  ]) {
+    const snapshot = index.readSegment(id);
+    assert.doesNotMatch(snapshot.markdown, /<!--|阅读笔记|\^freud-|\n>$/);
+    assert.ok(snapshot.markdown.includes(before));
+    assert.strictEqual(replaceTranslationSegment(source, snapshot, snapshot.markdown, freudParser), source);
+    const updated = replaceTranslationSegment(source, snapshot, snapshot.markdown.replace(before, after), freudParser);
+    assert.strictEqual(updated, source.replace(before, after), id);
+    assert.strictEqual(readTranslationSegment(updated, id, freudParser).markdown, snapshot.markdown.replace(before, after));
+  }
+  for (const value of ["删除原注链接。", alias.markdown + "\n<!-- gw-note-head: x -->",
+    alias.markdown + "\n> [[notes/freud-01-05#freud-01-05-0409|阅读笔记]]"]) {
+    assert.throws(() => replaceTranslationSegment(source, alias, value, freudParser), { code: "InvalidTranslationEdit" });
+  }
+  assert.throws(() => replaceTranslationSegment(source.replace("0958", "0957"), alias, alias.markdown, freudParser),
+    { code: "TranslationEditConflict" });
+  assert.throws(() => readTranslationSegment(source + newline + "<!-- id: freud-01-05-0958 -->", alias.primaryId, freudParser),
+    { code: "TranslationSegmentConflict" });
+}
+const nb = "<!-- id: freud-nb-01-0001 -->\n<!-- gw-pages: pending -->\n## 报告\n\n<!-- gw-navigation -->\n[↗](../../../sources/nb/01.pdf#page=1)";
+const nbSnapshot = readTranslationSegment(nb, "freud-nb-01-0001", freudParser);
+assert.strictEqual(nbSnapshot.markdown, "## 报告");
+assert.strictEqual(replaceTranslationSegment(nb, nbSnapshot, "## 新标题", freudParser), nb.replace("报告", "新标题"));
+const emptied = replaceTranslationSegment(nb, nbSnapshot, "", freudParser);
+const emptyNb = readTranslationSegment(emptied, nbSnapshot.primaryId, freudParser);
+const restored = replaceTranslationSegment(emptied, emptyNb, "补回标题", freudParser);
+assert.match(restored, /gw-pages: pending -->\s+补回标题\s+<!-- gw-navigation -->\n\[↗\]/);
+const historical = '<!-- id: gw-bib-01-0058 -->\n<a id="gw-bib-01-0999"></a>\n书目。';
+const oldAnchor = readTranslationSegment(historical, "gw-bib-01-0999", freudParser);
+assert.strictEqual(oldAnchor.primaryId, "gw-bib-01-0058");
+assert.strictEqual(replaceTranslationSegment(historical, oldAnchor, "书目修订。", freudParser), historical.replace("书目。", "书目修订。"));
 console.log("translation inline source tests passed");

@@ -35,33 +35,34 @@ const removeIfPresent = async (storage, path) => {
   try { await storage.remove(path); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
 };
-const emptyState = () => ({ schema_version: 2, version: null, manifest_sha256: null, files: {}, conflicts: [], local_deletions: {} });
-const validateState = (state) => {
+const emptyState = (collection = "lacan") => ({ schema_version: 2, collection, version: null, manifest_sha256: null, files: {}, conflicts: [], local_deletions: {} });
+const validateState = (state, collection = "lacan") => {
   if (!state || ![1, 2].includes(state.schema_version) || !state.files || Array.isArray(state.files)) throw new Error("同步基线损坏；为保护本地文件，已停止同步。");
+  if ((state.collection ?? "lacan") !== collection) throw new Error("同步基线属于其他文库，已停止同步。");
   if (state.version != null) validateVersion(state.version);
   for (const [path, hash] of Object.entries(state.files)) {
-    validateContentPath(path);
+    validateContentPath(path, collection);
     if (!HASH_RE.test(hash)) throw new Error("同步基线包含无效校验值，已停止同步。");
   }
   if (state.local_deletions && (typeof state.local_deletions !== "object" || Array.isArray(state.local_deletions))) throw new Error("本地删除记录损坏。");
   for (const [path, hash] of Object.entries(state.local_deletions || {})) {
-    validateContentPath(path);
+    validateContentPath(path, collection);
     if (!HASH_RE.test(hash) || hash !== state.files[path]) throw new Error("本地删除基线记录损坏。");
   }
   if (state.conflicts !== undefined && !Array.isArray(state.conflicts)) throw new Error("冲突记录损坏。");
   return state;
 };
-const readState = async (storage, path) => {
+const readState = async (storage, path, collection) => {
   const data = await readBytes(storage, path);
-  return data == null ? emptyState() : validateState(parseJson(data, "本地同步基线"));
+  return data == null ? emptyState(collection) : validateState(parseJson(data, "本地同步基线"), collection);
 };
-const validateJournal = (journal, stateDir) => {
+const validateJournal = (journal, stateDir, collection) => {
   if (journal?.schema_version !== 1 || !Array.isArray(journal.entries) || !/^[a-zA-Z0-9-]+$/.test(journal.id || "")) throw new Error("同步恢复记录损坏，已停止同步。");
   if (journal.phase !== undefined && journal.phase !== "cleanup") throw new Error("同步恢复记录阶段无效。");
   if (journal.tracksProgress !== undefined && typeof journal.tracksProgress !== "boolean") throw new Error("同步恢复进度标记无效。");
-  validateState(journal.previous_state);
+  validateState(journal.previous_state, collection);
   for (const entry of journal.entries) {
-    validateContentPath(entry.path);
+    validateContentPath(entry.path, collection);
     for (const value of [entry.beforeHash, entry.afterHash]) {
       if (value !== null && !HASH_RE.test(value || "")) throw new Error("同步恢复校验记录损坏。");
     }
@@ -107,15 +108,15 @@ const rollbackTransaction = async (storage, stateDir, journal, attempted = journ
   await storage.write(`${stateDir}/journal.json`, encodeJson(cleanup));
   await cleanupTransaction(storage, stateDir, cleanup);
 };
-const recoverTransaction = async (storage, stateDir, onProgress) => {
+const recoverTransaction = async (storage, stateDir, onProgress, collection) => {
   const journalPath = `${stateDir}/journal.json`;
   const data = await readBytes(storage, journalPath);
   if (!data) return;
-  const journal = validateJournal(parseJson(data, "同步恢复记录"), stateDir);
+  const journal = validateJournal(parseJson(data, "同步恢复记录"), stateDir, collection);
   onProgress?.({ phase: "recovering", completed: 0, total: journal.entries.length });
   if (journal.phase === "cleanup") return cleanupTransaction(storage, stateDir, journal);
   let current = null;
-  try { current = await readState(storage, `${stateDir}/state.json`); } catch { /* The journal restores an interrupted state write. */ }
+  try { current = await readState(storage, `${stateDir}/state.json`, collection); } catch { /* The journal restores an interrupted state write. */ }
   if (current?.last_transaction !== journal.id) {
     let attempted = journal.entries.length;
     if (journal.tracksProgress) {

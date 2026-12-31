@@ -160,6 +160,10 @@ async function run() {
   plugin.settings.frenchLookupEnabled = true;
   events.get("editor-menu")(menu, { getSelection: () => "" });
   assert.strictEqual(menuItems.length, 0);
+  const germanView = { file: { path: "texts/02_GW-II_1900/original/01-Die-Traumdeutung.md" } };
+  popups[0].allowsEditorLookup = (view) => view !== germanView;
+  events.get("editor-menu")(menu, { getSelection: () => "Traum" }, germanView);
+  assert.strictEqual(menuItems.length, 0, "use the editor's own view when deciding whether to offer French lookup");
   events.get("editor-menu")(menu, { getSelection: () => "L’identification" });
   assert.strictEqual(menuItems.length, 2);
   menuItems[0].click(); menuItems[1].click();

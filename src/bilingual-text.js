@@ -86,4 +86,4 @@ async function readBilingualText(vault, paths) {
   return paths.isFreud ? { ...data, isFreud: true, ...languages } : data;
 }
 
-module.exports = { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser, freudParser };
+module.exports = { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, lessonParser, textParser, freudParser };

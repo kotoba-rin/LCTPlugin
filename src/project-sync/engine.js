@@ -1,8 +1,17 @@
-const { DEFAULT_PROJECT_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require("./validation");
+const { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require("./validation");
 const { checkCancelled, fetchBytes, verifyFile, downloadArchive } = require("./downloads");
 const { readBytes, digest, readHash, localChangesError, assertUnchanged, compareAndWrite, removeIfPresent, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction, writeProgress } = require("./transactions");
 const { buildCatalog, catalogCache, readCatalogCache, lessonFromCatalog, createAssetIndex, referencedAssets } = require("./catalog");
 const { getKnowledgeEntryStatuses } = require("./knowledge-status");
+const { INDEX_PATH, readBacklinks } = require("../freud-reading");
+
+const STATE_DIR = ".obsidian/plugins/lacan-translation-helper/project-sync";
+
+const assertImmutableVersion = (state, latest) => {
+  if (state.version === latest.version && state.manifest_sha256 && state.manifest_sha256 !== latest.manifest_sha256) {
+    throw new Error("同一文库版本的内容发生变化，已停止同步。");
+  }
+};
 
 // This index belongs to one verified release. Preserve manifest order even
 // when selecting a small subset of files in a different order.
@@ -11,7 +20,11 @@ const indexRelease = (manifest) => ({
 });
 
 class ProjectSyncEngine {
-  constructor({ storage, transport, endpointUrl = DEFAULT_PROJECT_ENDPOINT, stateDir = ".obsidian/plugins/lacan-translation-helper/project-sync", onProgress } = {}) {
+  constructor({ storage, transport, collection = "lacan", onProgress,
+    endpointUrl = collection === "freud" ? DEFAULT_FREUD_ENDPOINT : DEFAULT_PROJECT_ENDPOINT,
+    stateDir = collection === "freud" ? STATE_DIR + "/freud" : STATE_DIR } = {}) {
+    if (!["lacan", "freud"].includes(collection)) throw new Error("不支持的文库类型。");
+    this.collection = collection;
     if (!storage?.read || !storage?.write || !storage?.remove || typeof transport !== "function") throw new Error("文库同步缺少存储或网络适配器。");
     if (typeof stateDir !== "string" || !stateDir || stateDir.startsWith("/") || stateDir.includes("\\") || stateDir.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("无效的同步状态目录。");
     this.endpointUrl = validateUrl(endpointUrl, endpointUrl);
@@ -26,26 +39,42 @@ class ProjectSyncEngine {
     return this.withSyncLock(() => this.runSync(signal));
   }
 
+  recover() {
+    return recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event), this.collection);
+  }
+
+  readSyncState() {
+    return readState(this.storage, `${this.stateDir}/state.json`, this.collection);
+  }
+
   async cleanupLegacyBaseCache() {
     return this.withSyncLock(async () => {
-      await recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event));
-      return (await this.storage.removeLegacyBaseCache?.()) ?? 0;
+      await this.recover();
+      return this.collection === "freud" ? 0 : (await this.storage.removeLegacyBaseCache?.()) ?? 0;
     });
+  }
+
+  // A catalog refresh can run without downloading any files. Apply the
+  // same immutable-release check before replacing the last offline catalog.
+  async storeCatalog({ manifest, latest }, signal, state) {
+    checkCancelled(signal);
+    assertImmutableVersion(state || await this.readSyncState(), latest);
+    checkCancelled(signal);
+    await this.storage.write(`${this.stateDir}/catalog.json`, encodeJson(catalogCache(manifest, latest, this.endpointUrl)));
   }
 
   async getCatalog({ signal } = {}) {
     return this.withSyncLock(async () => {
       const { latest, manifest } = await this.loadRelease(signal);
       const catalog = buildCatalog(manifest, latest);
-      checkCancelled(signal);
-      await this.storage.write(`${this.stateDir}/catalog.json`, encodeJson(catalogCache(manifest, latest, this.endpointUrl)));
+      await this.storeCatalog({ manifest, latest }, signal);
       return catalog;
     });
   }
 
   async readCachedCatalog() {
     const bytes = await readBytes(this.storage, `${this.stateDir}/catalog.json`);
-    return bytes === null ? null : readCatalogCache(parseJson(bytes, "本地文库目录"), this.endpointUrl);
+    return bytes === null ? null : readCatalogCache(parseJson(bytes, "本地文库目录"), this.endpointUrl, this.collection);
   }
 
   async syncFiles(paths, { signal } = {}) {
@@ -54,24 +83,23 @@ class ProjectSyncEngine {
   }
 
   async getKnowledgeEntryStatuses(catalog, options = {}) {
+    if ((catalog.collection ?? "lacan") !== this.collection) throw new Error("知识库目录属于其他文库。");
     return getKnowledgeEntryStatuses(this, catalog, options);
   }
 
   async syncKnowledgeEntry(path, { signal } = {}) {
-    validateContentPath(path);
+    validateContentPath(path, this.collection);
     if (!isKnowledgePath(path)) throw new Error("请选择知识库中的知识卡。");
     return this.withSyncLock(async () => {
       const release = await this.loadRelease(signal);
       const catalog = buildCatalog(release.manifest, release.latest);
       const entry = catalog.knowledgeEntries.find((item) => item.path === path);
       if (!entry) {
-        checkCancelled(signal);
+        await this.storeCatalog(release, signal);
         return { version: release.latest.version, catalog, removed: true, path, added: 0, updated: 0, deleted: 0, merged: 0, unchanged: 0,
           conflicts: [], skippedFiles: [], downloadedFiles: 0, usedArchive: false, scopePaths: [] };
       }
-      checkCancelled(signal);
-      await this.storage.write(`${this.stateDir}/catalog.json`, encodeJson(catalogCache(release.manifest, release.latest, this.endpointUrl)));
-      const result = await this.runScopedSync([path], signal, { release, assetSources: [path], strict: true });
+      const result = await this.runScopedSync([path], signal, { release, assetSources: [path], strict: true, cacheCatalog: true });
       return { ...result, catalog };
     });
   }
@@ -80,8 +108,7 @@ class ProjectSyncEngine {
     return this.withSyncLock(async () => {
       const release = await this.loadRelease(signal);
       const catalog = buildCatalog(release.manifest, release.latest);
-      checkCancelled(signal);
-      await this.storage.write(`${this.stateDir}/catalog.json`, encodeJson(catalogCache(release.manifest, release.latest, this.endpointUrl)));
+      await this.storeCatalog(release, signal);
       const orderedPaths = await getOrderedPaths?.(catalog) || [];
       const order = new Map(orderedPaths.map((path, index) => [path, index]));
       const entries = [...catalog.knowledgeEntries].sort((a, b) =>
@@ -118,33 +145,61 @@ class ProjectSyncEngine {
     });
   }
 
-  async syncLesson(originalPath, { signal } = {}) {
-    validateContentPath(originalPath);
+  async syncLesson(key, { signal, includeBacklinks = false, currentCatalog } = {}) {
+    validateContentPath(key, this.collection);
     return this.withSyncLock(async () => {
-      await recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event));
+      await this.recover();
+      // Check the files behind the clicked row before any network request.
+      // Only a saved baseline or a live draft can establish an edit offline.
+      // The fresh manifest below still controls all downloads and writes.
+      const current = currentCatalog && lessonFromCatalog(currentCatalog, key);
+      if (current) {
+        const state = await this.readSyncState();
+        const checks = [];
+        for (const path of this.validateScope([current.originalPath, current.translationPath].filter(Boolean))) {
+          checkCancelled(signal);
+          checks.push(await this.inspectLocalFile(path, state.files[path]));
+        }
+        checkCancelled(signal);
+        const modified = checks.filter((file) => file.kind);
+        if (modified.length) return this.skippedResult(checks, state, currentCatalog, undefined, modified);
+      }
       const release = await this.loadRelease(signal);
-      const lesson = lessonFromCatalog(buildCatalog(release.manifest, release.latest), originalPath);
-      if (!lesson) throw new Error("这个课次不在已发布的文库目录中，请先刷新目录。");
-      const paths = new Set(release.manifest.files.map((file) => file.path));
-      if (!paths.has(lesson.translationPath)) throw new Error("这个课次的原文或译文尚未成对发布，已停止同步。");
-      return this.runScopedSync([lesson.originalPath, lesson.translationPath], signal, { release, assetSources: [lesson.originalPath, lesson.translationPath], strict: true });
+      const catalog = buildCatalog(release.manifest, release.latest);
+      const lesson = lessonFromCatalog(catalog, key);
+      if (!lesson) throw new Error("这篇文本不在已发布的文库目录中，请先刷新目录。");
+      const paths = [lesson.originalPath, lesson.translationPath].filter(Boolean);
+      const releaseIndex = indexRelease(release.manifest);
+      if (!releaseIndex.positions.has(lesson.translationPath)) throw new Error("原文和译文尚未成对发布，已停止同步。");
+      const result = await this.runScopedSync(paths, signal, { release, releaseIndex, assetSources: paths, strict: true, cacheCatalog: true });
+      // Keep the index pinned to this release but commit it separately. A
+      // locally maintained or unavailable index must never block a text.
+      if (includeBacklinks && this.collection === "freud" && !result.skippedFiles.length
+          && !signal?.aborted && releaseIndex.positions.has(INDEX_PATH)) {
+        try {
+          result.backlinksResult = await this.runScopedSync([INDEX_PATH], signal, { release, releaseIndex, strict: true });
+        } catch (error) {
+          if (error.name !== "AbortError") result.backlinksError = error.message || "拉康引用索引更新失败。";
+        }
+      }
+      return { ...result, catalog };
     });
   }
 
   async initializeSeminar(slug, { signal } = {}) {
-    if (typeof slug !== "string" || !slug || slug.includes("/")) throw new Error("无效的研讨班目录。");
+    if (typeof slug !== "string" || !slug || slug.includes("/")) throw new Error("无效的分卷目录。");
     return this.withSyncLock(async () => {
-      await recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event));
+      await this.recover();
       const release = await this.loadRelease(signal);
       const seminar = buildCatalog(release.manifest, release.latest).seminars.find((entry) => entry.slug === slug);
-      if (!seminar?.glossaryPath) throw new Error("这个研讨班尚未发布术语表，已停止初始化。");
+      if (!seminar?.glossaryPath) throw new Error("本卷尚未发布术语表，已停止初始化。");
       return this.runScopedSync([seminar.glossaryPath], signal, { release });
     });
   }
 
   validateScope(paths) {
     if (!Array.isArray(paths) || !paths.length || paths.length > 25000) throw new Error("请指定需要同步的文件。");
-    return [...new Set(paths.map((path) => validateContentPath(path)))];
+    return [...new Set(paths.map((path) => validateContentPath(path, this.collection)))];
   }
 
   async withSyncLock(action) {
@@ -164,8 +219,16 @@ class ProjectSyncEngine {
     const latest = validateLatest(parseJson(latestBytes, "文库版本接口"), this.endpointUrl);
     const manifestBytes = await fetchBytes(this.transport, latest.manifest_url, { signal, maxBytes: 16 * 1024 * 1024 });
     if (sha256(manifestBytes) !== latest.manifest_sha256) throw new Error("文库文件清单校验失败。");
-    const manifest = validateManifest(parseJson(manifestBytes, "文库文件清单"), latest, this.endpointUrl);
+    const manifest = validateManifest(parseJson(manifestBytes, "文库文件清单"), latest, this.endpointUrl, this.collection);
     return { latest, manifest };
+  }
+
+  async inspectLocalFile(path, baseline) {
+    const beforeHash = await readHash(this.storage, path);
+    let kind = null;
+    if (await this.storage.hasUnsavedChanges?.(path, beforeHash)) kind = "unsaved_changes";
+    else if (baseline && beforeHash !== null && beforeHash !== baseline) kind = "local_modified";
+    return { path, beforeHash, baseline, kind };
   }
 
   async planFiles(manifest, state, signal) {
@@ -174,20 +237,13 @@ class ProjectSyncEngine {
     for (const file of manifest.files) {
       checkCancelled(signal);
       remotePaths.add(file.path);
-      const localBytes = await readBytes(this.storage, file.path);
-      const localHash = digest(localBytes);
-      const baseline = state.files[file.path];
-      let action;
-      let kind = null;
-      if (await this.storage.hasUnsavedChanges?.(file.path, localHash)) {
-        action = "skip"; kind = "unsaved_changes";
-      } else if (localHash === null) action = "add";
-      else if (baseline && localHash !== baseline) {
-        action = "skip"; kind = "local_modified";
-      } else if (!baseline && localHash !== file.sha256) {
-        action = "skip"; kind = "existing_local_file";
-      } else action = localHash === file.sha256 ? "adopt" : "update";
-      plans.push({ path: file.path, file, action, kind, beforeHash: localHash, baseline });
+      const local = await this.inspectLocalFile(file.path, state.files[file.path]);
+      if (!local.kind && !local.baseline && local.beforeHash !== null && local.beforeHash !== file.sha256) {
+        local.kind = "existing_local_file";
+      }
+      const action = local.kind ? "skip" : local.beforeHash === null ? "add"
+        : local.beforeHash === file.sha256 ? "adopt" : "update";
+      plans.push({ ...local, file, action });
     }
     for (const [path, baseline] of Object.entries(state.files)) {
       if (remotePaths.has(path)) continue;
@@ -231,7 +287,7 @@ class ProjectSyncEngine {
     let contents = null;
     if (archiveEligible) {
       this.progress("downloading", 0, needed.length);
-      contents = await downloadArchive(this.transport, latest, manifest.files, signal);
+      contents = await downloadArchive(this.transport, latest, manifest.files, signal, this.collection);
     }
     // Verified incoming files survive interrupted or conflicting updates.
     let completed = needed.length - missing.length;
@@ -310,7 +366,7 @@ class ProjectSyncEngine {
       return result;
     }
     const journal = await prepareTransaction(this.storage, this.stateDir, plans, state, latest, signal);
-    const nextState = { schema_version: 2, version: latest.version, source_revision: latest.source_revision || null,
+    const nextState = { schema_version: 2, collection: this.collection, version: latest.version, source_revision: latest.source_revision || null,
       manifest_sha256: latest.manifest_sha256, files: { ...state.files }, local_deletions: { ...(state.local_deletions || {}) },
       conflicts: [], last_transaction: journal.id, synced_at: new Date().toISOString() };
     const entries = new Map(journal.entries.map((entry) => [entry.path, entry]));
@@ -323,6 +379,7 @@ class ProjectSyncEngine {
           const entry = entries.get(plan.path);
           const data = Object.hasOwn(plan, "afterBytes") ? plan.afterBytes : plan.file ? await readBytes(this.storage, plan.incomingPath) : null;
           if (digest(data) !== entry.afterHash) throw new Error(`暂存文件校验失败：${plan.path}`);
+          if (plan.path === INDEX_PATH && data !== null) readBacklinks(decodeText(data));
           checkCancelled(signal);
           // Persist only the attempted prefix length, not the entire journal.
           await writeProgress(this.storage, this.stateDir, journal, attempted + 1);
@@ -408,25 +465,26 @@ class ProjectSyncEngine {
 
   async runSync(signal) {
     checkCancelled(signal);
-    await recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event));
-    await this.storage.removeLegacyBaseCache?.();
+    await this.recover();
+    if (this.collection === "lacan") await this.storage.removeLegacyBaseCache?.();
     checkCancelled(signal);
-    const state = await readState(this.storage, `${this.stateDir}/state.json`);
+    const state = await this.readSyncState();
     const { latest, manifest } = await this.loadRelease(signal);
-    if (state.version === latest.version && state.manifest_sha256 && state.manifest_sha256 !== latest.manifest_sha256) throw new Error("同一文库版本的内容发生变化，已停止同步。");
+    assertImmutableVersion(state, latest);
     const plans = await this.planFiles(manifest, state, signal);
     const downloads = await this.downloadFiles(plans, latest, manifest, state, signal);
     return this.applySyncPlans(plans, state, latest, signal, downloads);
   }
 
-  async runScopedSync(paths, signal, { release, releaseIndex, assetSources = [], strict = false } = {}) {
+  async runScopedSync(paths, signal, { release, releaseIndex, assetSources = [], strict = false, cacheCatalog = false } = {}) {
     checkCancelled(signal);
-    await recoverTransaction(this.storage, this.stateDir, (event) => this.onProgress?.(event));
-    await this.storage.removeLegacyBaseCache?.();
+    await this.recover();
+    if (this.collection === "lacan") await this.storage.removeLegacyBaseCache?.();
     checkCancelled(signal);
-    const state = await readState(this.storage, `${this.stateDir}/state.json`);
+    const state = await this.readSyncState();
     const { latest, manifest } = release || await this.loadRelease(signal);
-    if (state.version === latest.version && state.manifest_sha256 && state.manifest_sha256 !== latest.manifest_sha256) throw new Error("同一文库版本的内容发生变化，已停止同步。");
+    if (cacheCatalog) await this.storeCatalog({ manifest, latest }, signal, state);
+    else assertImmutableVersion(state, latest);
     const selected = new Set(this.validateScope(paths));
     releaseIndex ||= indexRelease(manifest);
     const planScope = (paths) => {
@@ -435,7 +493,7 @@ class ProjectSyncEngine {
       for (const path of paths) {
         const position = releaseIndex.positions.get(path);
         if (position !== undefined) positions.push(position);
-        else if (!state.files[path]) throw new Error(`这个文件不在已发布的文库中：${path}`);
+        else if (this.collection === "freud" || !state.files[path]) throw new Error(`这个文件不在已发布的文库中：${path}`);
         if (state.files[path]) baselines[path] = state.files[path];
       }
       const files = positions.sort((a, b) => a - b).map((position) => manifest.files[position]);
@@ -477,4 +535,4 @@ class ProjectSyncEngine {
   }
 }
 
-module.exports = { ProjectSyncEngine, DEFAULT_PROJECT_ENDPOINT, sha256, validateContentPath };
+module.exports = { ProjectSyncEngine, DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, sha256, validateContentPath };

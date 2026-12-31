@@ -18,8 +18,9 @@ function cleanText(value) {
 function isMetadata(value) {
   return /<!--|-->/u.test(value)
     || /^s\d+[a-z]?-\d+-\d+$/iu.test(value)
-    || /^(?:id|ids|seminar|lesson|source-(?:url|original)|translation_progress(?:_label)?|untranslated_count|max_segment_id)\s*:/iu.test(value)
-    || /^(?:texts|知识库)\//u.test(value)
+    || /^(?:freud-(?:\d{2}|nb)-\d{2}|gw-(?:ed|bib)-\d{2})-[\w-]+$/iu.test(value)
+    || /^(?:id|ids|id-prefix|collection|gw-[\w-]+|seminar|lesson|source-(?:url|original)|(?:source|translation|target)[-_]language|translation_progress(?:_label)?|untranslated_count|max_segment_id)\s*:/iu.test(value)
+    || /^(?:texts|知识库|supplement|appendices|术语表)\//u.test(value)
     || /^(?:https?|app|obsidian|file):\/\//iu.test(value);
 }
 
@@ -49,6 +50,7 @@ function buildFrenchLookup(text, context = "") {
   }
   const selection = cleaned.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, "");
   if (!/[\p{Script=Latin}]/u.test(selection)
+    || /\p{Script=Han}/u.test(selection)
     || isMetadata(selection)
     || Array.from(selection).length > MAX_SELECTION_LENGTH) {
     return null;

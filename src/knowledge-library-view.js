@@ -1,3 +1,4 @@
+const { COLLECTIONS, renderCollectionTabs } = require("./library-collections");
 const STATUS_LABELS = {
   not_synced: "未同步", synced: "已同步", update: "有更新", missing_assets: "附件待补齐",
   modified: "本地已修改", local_only: "仅本地", removed: "上游已移除", error: "同步失败",
@@ -8,8 +9,9 @@ const tagsOf = (entry) => strings(entry.tags);
 const fieldValues = (entry, field) => {
   const tags = tagsOf(entry);
   if (field === "category") return tags.filter((tag) => tag.startsWith("领域/")).map((tag) => tag.split("/")[1]);
+  if (field === "topic" && tags.some((tag) => tag.startsWith("作品/"))) return tags.filter((tag) => tag.startsWith("作品/")).map((tag) => tag.slice(3));
   if (field === "topic") return tags.filter((tag) => tag.startsWith("领域/") && tag.split("/").length > 2).map((tag) => tag.split("/").slice(2).join("/"));
-  if (field === "seminar") return tags.filter((tag) => /^研讨班/.test(tag));
+  if (field === "seminar") return tags.filter((tag) => /^(?:研讨班|GW\/)/.test(tag));
   return [];
 };
 const entryStatus = (entry) => entry.removed ? "removed" : entry.localOnly ? "local_only" : entry.status || "not_synced";
@@ -31,8 +33,6 @@ function createKnowledgeBasesViewClass(BasesView) {
       this.containerEl = parentEl.createDiv("lacan-bases-list lacan-knowledge-list");
       this.catalogContainer = parentEl.closest?.(".view-content");
       this.catalogContainer?.addClass("lacan-catalog-base");
-      this.filters = Object.fromEntries(["search", "category", "topic", "seminar", "status"].map((field) => [field,
-        typeof plugin.settings?.projectKnowledgeFilters?.[field] === "string" ? plugin.settings.projectKnowledgeFilters[field] : ""]));
       this.progressElements = new Map();
       this.statusElements = new Map();
       plugin.projectKnowledgeViews ||= new Set();
@@ -44,6 +44,7 @@ function createKnowledgeBasesViewClass(BasesView) {
       clearTimeout(this.searchRenderTimer);
       void this.persistFilters();
       this.plugin.projectKnowledgeViews?.delete(this);
+      this.collectionTabs?.remove?.();
       this.catalogContainer?.removeClass("lacan-catalog-base");
       this.progressElements.clear();
       this.statusElements.clear();
@@ -52,6 +53,16 @@ function createKnowledgeBasesViewClass(BasesView) {
     onDataUpdated() {
       clearTimeout(this.searchRenderTimer);
       this.containerEl.empty();
+      const collection = this.plugin.projectCollection || "lacan";
+      const key = COLLECTIONS[collection].filters;
+      this.volumeLabel = collection === "freud" ? "关联卷次" : "关联研讨班";
+      if (this.filterKey !== key) {
+        this.filterKey = key;
+        const saved = this.plugin.settings?.[key];
+        this.filters = Object.fromEntries(["search", "category", "topic", "seminar", "status"].map((field) =>
+          [field, typeof saved?.[field] === "string" ? saved[field] : ""]));
+      }
+      renderCollectionTabs(this);
       this.entries = this.plugin.getKnowledgeEntries();
       this.searchTexts = new Map(this.entries.map((entry) => [entry.path, searchText(entry)]));
       this.containerEl.createEl("p", {
@@ -81,7 +92,7 @@ function createKnowledgeBasesViewClass(BasesView) {
       search.value = this.filters.search;
       search.addEventListener("input", () => this.changeFilter("search", search.value, { debounce: true }));
       const controls = this.containerEl.createDiv("lacan-knowledge-filters");
-      for (const [field, label] of [["category", "分类"], ["topic", "主题"], ["seminar", "关联研讨班"], ["status", "同步状态"]]) {
+      for (const [field, label] of [["category", "分类"], ["topic", "主题"], ["seminar", this.volumeLabel], ["status", "同步状态"]]) {
         const values = field === "status" ? Object.keys(STATUS_LABELS)
           : [...new Set(this.entries.flatMap((entry) => fieldValues(entry, field)))].sort((a, b) => a.localeCompare(b, "zh-CN"));
         const wrapper = controls.createEl("label", { cls: "lacan-knowledge-filter" });
@@ -99,7 +110,7 @@ function createKnowledgeBasesViewClass(BasesView) {
 
     changeFilter(field, value, { debounce = false } = {}) {
       this.filters[field] = value;
-      this.plugin.settings.projectKnowledgeFilters = { ...this.filters };
+      this.plugin.settings[this.filterKey] = { ...this.filters };
       this.filtersDirty = true;
       clearTimeout(this.filterSaveTimer);
       this.filterSaveTimer = setTimeout(() => { void this.persistFilters(); }, 300);
@@ -130,7 +141,7 @@ function createKnowledgeBasesViewClass(BasesView) {
       const scroll = this.resultsEl.createDiv("lacan-knowledge-table-scroll");
       const table = scroll.createEl("table", { cls: "lacan-knowledge-table" });
       const header = table.createEl("thead").createEl("tr");
-      for (const label of ["词条名称", "分类／主题", "关联研讨班", "同步状态", "操作"]) header.createEl("th", { text: label, attr: { scope: "col" } });
+      for (const label of ["词条名称", "分类／主题", this.volumeLabel, "同步状态", "操作"]) header.createEl("th", { text: label, attr: { scope: "col" } });
       const body = table.createEl("tbody");
       for (const entry of matching) this.renderEntry(body, entry);
     }

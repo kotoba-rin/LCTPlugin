@@ -189,9 +189,64 @@ async function testReadingContextMenu() {
   await tick(200);
   assert.strictEqual(reading.calls.length, queryCount, "a pending auto-lookup must not interrupt the context menu");
   assert.strictEqual(reading.popup.popupEl, null);
+
+  reading.view.sourcePath = "texts/01_GW-I_1892-1899/translation/07-Obsessions-et-Phobies.md";
+  reading.paragraph.className = "lacan-bilingual-content";
+  reading.container.className = "lacan-bilingual-language is-original";
+  for (const code of ["", "de", "es", "en", "zh"]) {
+    reading.container.setAttribute("lang", code);
+    assert.strictEqual(openMenu().prevented, false, "leave non-French Freud selections to the native menu");
+    reading.doc.emit("pointerup", { target: reading.paragraph, button: 0 });
+    assert.strictEqual(reading.popup.timer, null, "do not schedule automatic queries for other languages");
+  }
+  reading.container.setAttribute("lang", "fr");
+  assert.strictEqual(openMenu().prevented, true, "French Freud originals retain their dictionary menu");
+  reading.plugin.settings.frenchLookupTrigger = "double-click";
+  reading.doc.emit("dblclick", { target: reading.paragraph, button: 0 });
+  await tick(10);
+  assert.strictEqual(translations.length, 1);
+  assert.strictEqual(reading.calls.length, queryCount + 1);
+  reading.popup.close();
+  const other = reading.container.appendChild(reading.doc.createElement("div"));
+  other.className = "lacan-bilingual-language is-translation";
+  other.setAttribute("lang", "zh");
+  selected.getRangeAt = () => ({ ...getRange(), endContainer: other });
+  assert.strictEqual(openMenu().prevented, false, "cross-language selections keep the native menu");
+  assert.strictEqual(reading.popup.readSelection(reading.paragraph), null);
   reading.popup.destroy();
   assert.ok(menus.at(-1).hidden, "unloading must dismiss any outstanding reading menu");
   assert.ok([...reading.doc.listeners.values()].every((listeners) => listeners.length === 0));
+}
+
+async function testFreudMarkdownLookup() {
+  const { view, popup, doc, paragraph, plugin, calls } = setup();
+  view.file = { path: "texts/01_GW-I_1892-1899/original/07-Obsessions-et-Phobies.md" };
+  const original = view.file.path;
+  view.getViewData = () => "# Titre\n<!-- source-language: fr -->\n<!-- id: freud-01-07-0001 -->";
+  assert.ok(popup.readSelection(paragraph), "a declared French original also works in single-language preview");
+  view.editor = { getSelection: () => "Trieb" };
+  plugin.projectCatalogs = { freud: { knowledgeEntries: [{ path: "知识库/驱力.md" }] } };
+  for (const path of [
+    original.replace("/original/", "/translation/"),
+    "supplement/19_GW-Nachtragsband_1885-1938/translation/01-Vorrede.md",
+    "appendices/GW-01-Vorwort-der-Herausgeber.md",
+    "texts/01_GW-I_1892-1899/glossary.md", "知识库/驱力.md",
+  ]) {
+    view.file.path = path;
+    if (path.startsWith("appendices/")) view.getViewData = () => "# Vorwort";
+    assert.strictEqual(popup.readSelection(paragraph), null, path);
+    assert.strictEqual(popup.allowsEditorLookup(view), false, path);
+    assert.strictEqual(await popup.lookupCurrentSelection("dictionary"), false, path);
+  }
+  plugin.projectCatalogs = {};
+  plugin.app.metadataCache = { getFileCache: () => ({ frontmatter: { tags: ["GW/XIII"] } }) };
+  assert.strictEqual(popup.readSelection(paragraph), null, "GW tags identify Freud cards while the catalog is unavailable");
+  doc.selection = null;
+  view.file.path = original;
+  view.getViewData = () => "<!-- source-language: de -->";
+  assert.strictEqual(popup.readSelection(null, { allowCursor: true }), null, "a hidden editor cannot bypass the language check");
+  assert.strictEqual(calls.length, 0);
+  popup.destroy();
 }
 
 function installSpeech(doc, voices = [{ name: "French", lang: "fr-FR" }]) {
@@ -438,6 +493,7 @@ async function testTranslationProviderSwitch() {
 
 async function run() {
   await testReadingContextMenu();
+  await testFreudMarkdownLookup();
   await testTranslationProviderSwitch();
   assert.deepStrictEqual(positionLookupPopup({ left: 890, top: 670, bottom: 690 }, { width: 420, height: 360 }, { width: 900, height: 700 }), {
     left: 468, top: 300, maxWidth: 876, maxHeight: 676,

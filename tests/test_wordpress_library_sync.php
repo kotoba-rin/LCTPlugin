@@ -28,9 +28,9 @@ class TestRequest {
     public function __construct($etag = '') { $this->etag = $etag; }
     public function get_header($name) { return strtolower($name) === 'if-none-match' ? $this->etag : ''; }
 }
-$route = null;
+$routes = array();
 function add_action($hook, $callback) { $callback(); }
-function register_rest_route($namespace, $path, $definition) { $GLOBALS['route'] = array($namespace, $path, $definition); }
+function register_rest_route($namespace, $path, $definition) { $GLOBALS['routes'][$namespace . $path] = $definition; }
 function home_url($path = '') { return 'https://example.org' . $path; }
 function wp_json_encode($value) { return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); }
 function wp_parse_url($url) { return parse_url($url); }
@@ -74,8 +74,25 @@ try {
         check($cached->headers['ETag'] === $etag, '304 retains the current ETag.');
     }
     check(lctp_library_sync_response(new TestRequest('"old"'))->status === 200, 'Stale ETag returns fresh metadata.');
-    check($route[0] === 'lctp/v1' && $route[1] === '/project', 'Only the intended route is registered.');
-    check($route[2]['methods'] === 'GET' && $route[2]['permission_callback'] === '__return_true', 'Public endpoint only supports reads.');
+    check(array_keys($routes) === array('lctp/v1/project', 'lctp/v1/freud'), 'Only intended routes are registered.');
+    foreach ($routes as $route) {
+        check($route['methods'] === 'GET' && $route['permission_callback'] === '__return_true', 'Public endpoint only supports reads.');
+    }
+    $freud = $routes['lctp/v1/freud']['callback'];
+    check($freud(new TestRequest())->status === 503, 'Freud cannot silently fall back to Lacan.');
+    $second = ABSPATH . 'fctp-library';
+    $second_release = $second . '/releases/' . $version;
+    mkdir($second_release, 0755, true);
+    foreach (array('manifest.json', 'project.zip') as $name) copy($release . '/' . $name, $second_release . '/' . $name);
+    file_put_contents($second . '/latest.json', json_encode($valid));
+    check($freud(new TestRequest())->status === 503, 'Reject cross-library URLs even if the files exist.');
+    $another = $valid;
+    foreach (array('manifest_url', 'archive_url') as $name) $another[$name] = str_replace('/lctp-library/', '/fctp-library/', $valid[$name]);
+    file_put_contents($second . '/latest.json', json_encode($another));
+    $response = $freud(new TestRequest($etag));
+    check($response->status === 200 && $response->data === $another, 'Read the Freud release with its own ETag.');
+    check($freud(new TestRequest($response->headers['ETag']))->status === 304, 'Freud also supports revalidation.');
+    check($routes['lctp/v1/project']['callback'](new TestRequest())->data === $valid, 'Lacan remains unchanged.');
     $invalid = array(
         array('schema_version', '1'), array('schema_version', 2), array('version', '../private'),
         array('version', 'bad/version'), array('version', str_repeat('v', 81)), array('source_revision', 'not-a-revision'),
@@ -115,5 +132,13 @@ try {
     rmdir($release);
     rmdir($root . '/releases');
     rmdir($root);
+    if (isset($second_release)) {
+        unlink($second_release . '/manifest.json');
+        unlink($second_release . '/project.zip');
+        unlink($second . '/latest.json');
+        rmdir($second_release);
+        rmdir($second . '/releases');
+        rmdir($second);
+    }
     rmdir(ABSPATH);
 }

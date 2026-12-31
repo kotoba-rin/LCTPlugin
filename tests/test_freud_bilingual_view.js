@@ -143,6 +143,7 @@ function setup(extra = 0) {
   root.laneHeight = 80;
   markdownRenders = 0;
   const backlinks = [];
+  const actions = { edit: [], ai: [], notes: [] };
   const texts = new Map([[original, fixture(false, extra)], [translation, fixture(true, extra)]]);
   const view = new LacanBilingualReadingView({}, {
     app: {
@@ -152,8 +153,18 @@ function setup(extra = 0) {
       },
     },
     settings: { segmentAiEnabled: true },
-    bindTranslationBlockEditing: () => assert.fail("Freud lanes must be read-only"),
-    createSegmentAiPreviewControl: () => assert.fail("Freud lanes must not request AI controls"),
+    bindTranslationBlockEditing(host, path, id) {
+      assert.ok(host.matches(".lacan-bilingual-content"));
+      actions.edit.push([path, id]);
+    },
+    createSegmentAiPreviewControl(path, id) {
+      actions.ai.push([path, id]);
+      return new Element("button", { text: id });
+    },
+    createReadingNotePreviewControl(path, id) {
+      actions.notes.push([path, id]);
+      return new Element("button", { text: "笔记" });
+    },
     renderReadingToolbar() {},
     renderLacanBacklinks(host, id) {
       assert.equal(host.dataset.language, "translation");
@@ -162,11 +173,11 @@ function setup(extra = 0) {
       host.createDiv({ text: "相关研讨班" });
     },
   });
-  return { view, backlinks };
+  return { view, backlinks, actions };
 }
 
 async function testNavigation() {
-  const { view, backlinks } = setup();
+  const { view, backlinks, actions } = setup();
   root.hidden = true;
   await view.setState({ sourcePath: translation, segmentId: continuation });
   assert.equal(root.dataset.lctFreud, "true", root.textContent);
@@ -178,6 +189,9 @@ async function testNavigation() {
   assert.equal(view.getState().readingPosition.segmentId, continuation);
   assert.equal(view.getState().readingPosition.language, "translation");
   assert.deepEqual(backlinks, [bodyId, noteId, continuation, last]);
+  assert.deepEqual(actions.ai, backlinks.flatMap(id => [[original, id], [translation, id]]));
+  assert.deepEqual(actions.edit, backlinks.map(id => [translation, id]));
+  assert.deepEqual(actions.notes, actions.edit);
   assert.equal(view.originalLabel, "德语原文");
   const { original: de, translation: zh } = view.freudLanes;
   assert.equal(de.get(bodyId).getAttribute("lang"), "de");
@@ -213,7 +227,11 @@ async function testNavigation() {
   assert.equal(view.getReadingPosition().language, "translation");
   assert.equal(view.scrollToSegment("freud-02-01-title"), true);
   assert.equal(root.scrollTop, 0);
+  view.plugin.settings.segmentAiEnabled = false;
   await view.setState({ sourcePath: original, readingPosition: { segmentId: noteId, language: "original" } });
+  assert.equal(actions.ai.length, 8);
+  assert.equal(actions.notes.length, 8);
+  assert.equal(root.querySelectorAll(".lct-freud-id").length, 8, "keep selectable IDs when AI is off");
   assert.equal(root.scrollTop, 240);
   await view.onClose();
   assert.equal(view.scrollToSegment(bodyId), false);

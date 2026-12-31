@@ -1,5 +1,6 @@
 const {
   ACTIVE_STATUSES,
+  freudSourceMetadata,
   normalizeProjectTranslations,
   workspaceError,
 } = require("./workspace-store");
@@ -40,7 +41,6 @@ class InterpretationWorkspaceController {
     this.persistWorkspace = persistWorkspace;
     this.runningTurns = new Map();
     this.pendingInterpretations = new Map();
-    this.contexts = new Map();
   }
 
   snapshot() {
@@ -95,12 +95,12 @@ class InterpretationWorkspaceController {
         const existing = this.store.findLatest(segmentKey);
         if (existing) {
           this.store.open(existing.id);
-          if (context.analysisMode === "original") {
+          if (context.analysisMode === "original" || context.reference.collection === "freud") {
             this.store.update(existing.id, {
+              ...freudSourceMetadata(context),
               projectTranslations: normalizeProjectTranslations(context.alignedTranslations),
             });
           }
-          this.contexts.set(existing.id, context);
           let staleError = null;
           if (
             existing.contextHash
@@ -115,7 +115,7 @@ class InterpretationWorkspaceController {
           ) {
             staleError = {
               code: "PromptChanged",
-              message: "全局解读提示词已经变化，请重新解读以使用新提示词。",
+              message: "当前文库的解读提示词已经变化，请重新解读以使用新提示词。",
             };
           }
           if (staleError && !ACTIVE_STATUSES.has(existing.status)) {
@@ -145,7 +145,6 @@ class InterpretationWorkspaceController {
         model,
         effort,
       });
-      this.contexts.set(conversation.id, context);
       this.store.appendMessage(conversation.id, {
         role: "user",
         kind: "initial",
@@ -330,7 +329,13 @@ class InterpretationWorkspaceController {
       };
     }
     try {
-      const context = await this.resolveConversationContext(conversation);
+      // Sync and inline edits may have replaced either side while the old
+      // thread was open. Never send a follow-up to a different segment.
+      const context = await this.resolver.resolve(conversation.sourcePath, conversation.requestedId);
+      if (segmentKeyFor(context) !== conversation.segmentKey
+          || (conversation.contextHash && context.contextHash !== conversation.contextHash)) {
+        throw workspaceError("ContextChanged", "分段或相关资料已经变化。请重新解读后再继续追问。");
+      }
       const { availableSkills } = await this.skillCatalog.resolveAvailable();
       this.store.update(conversationId, {
         availableSkillSnapshot: compactSkillSnapshot(availableSkills),
@@ -345,7 +350,7 @@ class InterpretationWorkspaceController {
       ) {
         throw workspaceError(
           "PromptChanged",
-          "全局解读提示词已经变化。请重新解读后再继续追问。"
+          "当前文库的解读提示词已经变化。请重新解读后再继续追问。"
         );
       }
       const prompt = this.promptBuilder.buildFollowUp(context, normalizedQuestion);
@@ -372,7 +377,7 @@ class InterpretationWorkspaceController {
       });
     } catch (error) {
       this.store.update(conversationId, {
-        status: "failed",
+        status: ["ContextChanged", "PromptChanged"].includes(error?.code) ? "stale" : "failed",
         error: normalizeControllerError(error),
       });
       await this.publish({ persist: true });
@@ -570,18 +575,6 @@ class InterpretationWorkspaceController {
     }
   }
 
-  async resolveConversationContext(conversation) {
-    if (this.contexts.has(conversation.id)) {
-      return this.contexts.get(conversation.id);
-    }
-    const context = await this.resolver.resolve(
-      conversation.sourcePath,
-      conversation.requestedId
-    );
-    this.contexts.set(conversation.id, context);
-    return context;
-  }
-
   async retry(conversationId) {
     const conversation = this.store.get(conversationId);
     if (!conversation) {
@@ -648,7 +641,6 @@ class InterpretationWorkspaceController {
 
   async delete(conversationId) {
     const removed = this.store.delete(conversationId);
-    this.contexts.delete(conversationId);
     await this.publish({ persist: true });
     return removed;
   }
@@ -661,7 +653,6 @@ class InterpretationWorkspaceController {
       );
     }
     const removedCount = this.store.clearAll();
-    this.contexts.clear();
     await this.publish({ persist: true });
     return removedCount;
   }

@@ -105,6 +105,14 @@ async function run() {
   await storage.write("my-private-note.md", bytes("private"));
   const baselineBeforeSkip = storage.text(`${stateDir}/state.json`);
   const updated = release({ [original]: "Updated French\n", [translation]: "one\ntwo\nremote three\n", [glossary]: "# New glossary\n" }, "v2");
+  const offline = { transport: async () => assert.fail("local edits must be reported before contacting the server") };
+  const localSkip = await create(storage, offline).syncLesson(original, { currentCatalog: catalog });
+  assert.deepStrictEqual(localSkip.skippedFiles, [
+    { path: original, reason: "paired_file_modified", triggerPath: translation },
+    { path: translation, reason: "local_modified" },
+  ]);
+  assert.strictEqual(storage.text(`${stateDir}/state.json`), baselineBeforeSkip);
+  assert.strictEqual(storage.text(translation), "local one\ntwo\nthree\n");
   const skipped = await create(storage, updated).syncLesson(original);
   assert.strictEqual(skipped.merged, 0);
   assert.strictEqual(skipped.conflicts.length, 0);
@@ -137,9 +145,14 @@ async function run() {
 
   const unknown = new Storage();
   unknown.files.set(translation, bytes("an existing personal translation"));
-  const unknownResult = await create(unknown, remote).syncLesson(original);
+  const unknownResult = await create(unknown, remote).syncLesson(original, { currentCatalog: catalog });
   assert.strictEqual(unknownResult.skippedFiles.find((entry) => entry.path === translation).reason, "existing_local_file");
   assert.strictEqual(unknown.text(original), undefined, "no baseline means an existing different file protects the entire pair");
+  const alreadyCurrent = new Storage();
+  await alreadyCurrent.write(translation, "one\ntwo\nremote three\n");
+  const adopted = await create(alreadyCurrent, updated).syncLesson(original, { currentCatalog: catalog });
+  assert.deepStrictEqual(adopted.skippedFiles, [], "without a baseline, compare against the live release, not an outdated catalog");
+  assert.strictEqual(adopted.unchanged, 1);
 
   for (const confirmed of [false, true]) {
     const deleted = new Storage();
@@ -170,8 +183,19 @@ async function run() {
   const draft = new Storage();
   await create(draft, remote).syncLesson(original);
   draft.unsaved = translation;
+  const draftSkip = await create(draft, offline).syncLesson(original, { currentCatalog: catalog });
+  assert.strictEqual(draftSkip.skippedFiles.find((entry) => entry.path === translation).reason, "unsaved_changes");
   assert.strictEqual((await create(draft, updated).syncLesson(original)).skippedFiles.find((entry) => entry.path === translation).reason, "unsaved_changes");
   assert.strictEqual(draft.text(translation), defaults[translation]);
+  draft.unsaved = null;
+  await draft.write(translation, "");
+  assert.strictEqual((await create(draft, offline).syncLesson(original, { currentCatalog: catalog })).skippedFiles.length, 2,
+    "an empty file still counts as an edit");
+  await draft.remove(translation);
+  const retry = await create(draft, updated).syncLesson(original, { currentCatalog: catalog });
+  assert.deepStrictEqual(retry.skippedFiles, []);
+  assert.strictEqual(draft.text(translation), "one\ntwo\nremote three\n");
+  assert.strictEqual(draft.text(original), "Updated French\n");
 
   const duringDownload = new Storage();
   await create(duringDownload, remote).syncLesson(original);
@@ -183,7 +207,7 @@ async function run() {
     return data;
   };
   const raceState = duringDownload.text(`${stateDir}/state.json`);
-  const racing = await create(duringDownload, racingRemote).syncLesson(original);
+  const racing = await create(duringDownload, racingRemote).syncLesson(original, { currentCatalog: catalog });
   assert.strictEqual(racing.skippedFiles.length, 2);
   assert.strictEqual(duringDownload.text(original), "edited during download");
   assert.strictEqual(duringDownload.text(translation), defaults[translation]);

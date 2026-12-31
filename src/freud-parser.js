@@ -1,5 +1,7 @@
 const { SegmentParser } = require("../segment-ai/segment-parser");
 
+const FREUD_ID = /^(?:freud-(?:\d{2}|nb)-\d{2}|gw-(?:ed|bib)-\d{2})-\d{4}$/;
+
 const LABELS = new Map([
   ["de", "德语原文"], ["fr", "法语原文"], ["en", "英语原文"], ["es", "西班牙语原文"],
 ]);
@@ -54,6 +56,24 @@ class FreudParser extends SegmentParser {
     super({ allowTextIds: true });
   }
 
+  // Use the same marker boundaries and historical IDs for the reader and
+  // the editor. Never normalize the editor's offsets, including CRLF files.
+  parseComments(source) {
+    const comments = super.parseComments(source);
+    for (const [index, comment] of comments.entries()) {
+      const lineStart = source.lastIndexOf("\n", comment.start - 1) + 1;
+      if (/^[ \t]*>[ \t]*$/.test(source.slice(lineStart, comment.start))) comment.start = lineStart;
+      const body = source.slice(comment.end, comments[index + 1]?.start);
+      for (const [, alias] of body.matchAll(/<!--\s*gw-alias:\s*([\w.-]+)\s*-->/gi)) {
+        comment.ids = this.mergeIds(comment.ids, [alias.toLowerCase()]);
+      }
+      for (const [, id] of body.matchAll(/<(?:a|span)\s+id=["']([\w-]+)["']/gi)) {
+        if (FREUD_ID.test(id.toLowerCase())) comment.ids = this.mergeIds(comment.ids, [id.toLowerCase()]);
+      }
+    }
+    return comments;
+  }
+
   parse(text, sourcePath = "") {
     // Continuation notes put both ID and metadata comments inside a quote.
     // Strip only the quote prefixes on those lines, keeping source line numbers.
@@ -67,9 +87,6 @@ class FreudParser extends SegmentParser {
     for (const block of blocks) {
       const ids = new Set(block.ids);
       let body = block.markdown;
-      for (const match of body.matchAll(/<!--\s*gw-alias:\s*([\w.-]+)\s*-->/gi)) {
-        ids.add(match[1].toLowerCase());
-      }
       for (let n = block.startLine; n <= block.endLine; n++) {
         if (lines[n]?.replace(/^[\s>]+/, "")) {
           block.bodyLine = n;
@@ -95,10 +112,11 @@ class FreudParser extends SegmentParser {
         .replace(/\n{3,}/g, "\n\n");
       block.ids = [...ids];
       block.markdown = body;
-      block.visibleText = this.visibleText(body);
+      block.visibleText = this.visibleText(body.replace(/^[ \t]*>[ \t]*\[\[\s*notes\/[^\]\n]+\]\][ \t]*$/gm, "")
+        .replace(/(?:\n[ \t]*>[ \t]*)+\s*$/, ""));
     }
     return blocks;
   }
 }
 
-module.exports = { freudParser: new FreudParser(), freudLanguages };
+module.exports = { freudParser: new FreudParser(), freudLanguages, FREUD_ID };

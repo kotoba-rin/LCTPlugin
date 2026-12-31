@@ -631,6 +631,8 @@ try {
   assert.strictEqual(decorations.length, 1);
   assert.strictEqual(decorations[0].from, lines[0].to);
 
+  const previousMarker = "> 注：旧版笔记。<!-- 建言 -->";
+  assert.strictEqual(plugin.splitReadingNoteTranslation(previousMarker).commentary, previousMarker);
   const markedNote = "> 注：这里是笔记。<!-- 笔记 -->";
   assert.deepStrictEqual(plugin.splitReadingNoteTranslation("> [注] 段后注释。\n\n" + markedNote), {
     translation: "",
@@ -1217,7 +1219,7 @@ try {
       workspace: {
         containerEl: {
           querySelectorAll(selector) {
-            assert.strictEqual(selector, ".lacan-segment-ai-control");
+            assert.strictEqual(selector, ".lacan-segment-ai-control, [data-lct-study]");
             return [stalePreviewControl];
           },
         },

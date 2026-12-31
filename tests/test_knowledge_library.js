@@ -210,8 +210,10 @@ async function run() {
   plugin.projectKnowledgeViews.add({ onDataUpdated: () => renders++, updateSyncProgress: () => {} });
   await library.refresh();
   assert.strictEqual(renders, 1);
+  plugin.projectCatalogError = "上次目录更新失败";
   await library.sync(card.path, { open: true, subpath: "#来源", newLeaf: true });
   assert.strictEqual(plugin.projectCatalog.version, "v2");
+  assert.strictEqual(plugin.projectCatalogError, null);
   assert.strictEqual(library.getEntries().find((item) => item.path === card.path).status, "synced");
   assert.strictEqual(plugin.knowledgeSyncProgress.get(card.path), 100);
   assert.ok(calls.some(([type, path, source, newLeaf]) => type === "open" && path === `${card.path}#来源` && source === "" && newLeaf));

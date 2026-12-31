@@ -48,7 +48,10 @@ class KnowledgeLinkModal extends (Obsidian.Modal || class {}) {
         button.disabled = true;
         try {
           if (local) await this.library.open(target.path, target.subpath, { newLeaf: this.newLeaf });
-          else await this.library.sync(target.path, { open: true, subpath: target.subpath, newLeaf: this.newLeaf });
+          else {
+            if (target.collection) await this.library.plugin.selectProjectCollection(target.collection);
+            await this.library.sync(target.path, { open: true, subpath: target.subpath, newLeaf: this.newLeaf });
+          }
           this.close();
         } catch (error) {
           new Obsidian.Notice(error.message || "知识卡同步失败，请重试。");
@@ -75,11 +78,18 @@ class KnowledgeLibrary {
   getEntries() {
     const plugin = this.plugin;
     const entries = new Map((plugin.projectCatalog?.knowledgeEntries || []).map((entry) => [entry.path, { ...entry }]));
+    const other = plugin.projectCollection === "freud" ? "lacan" : "freud";
+    const elsewhere = new Set(plugin.projectCatalogs?.[other]?.knowledgeEntries?.map((entry) => entry.path));
     for (const file of plugin.app.vault.getMarkdownFiles?.() || []) {
       if (!isKnowledgePath(file.path)) continue;
       const frontmatter = plugin.app.metadataCache?.getFileCache?.(file)?.frontmatter;
       if (frontmatter?.type !== "knowledge-card") continue;
       const published = entries.get(file.path);
+      if (!published) {
+        const gw = frontmatter.tags?.some?.((tag) => /^GW\//.test(tag));
+        if (elsewhere.has(file.path) || (plugin.projectCollection && !this.statuses[file.path]
+          && (plugin.projectCollection === "freud") !== Boolean(gw))) continue;
+      }
       if (published) {
         if (!plugin.projectCatalog.knowledgeMetadataAvailable) entries.set(file.path, { ...published,
           title: frontmatter.title || published.title, tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : published.tags,
@@ -191,7 +201,10 @@ class KnowledgeLibrary {
     try {
       const result = await plugin.runProjectLibraryTask(async (engine, signal) => {
         const result = await engine.syncKnowledgeEntry(path, { signal });
-        if (result.catalog) plugin.projectCatalog = result.catalog;
+        if (result.catalog) {
+          plugin.projectCatalog = result.catalog;
+          plugin.projectCatalogError = null;
+        }
         if (result.removed) {
           this.statuses[path] = { status: "removed", label: "上游已移除" };
           new Obsidian.Notice("该词条已不在发布目录中，本地内容已保留。");
@@ -200,7 +213,10 @@ class KnowledgeLibrary {
         plugin.recordProjectSyncResult(result);
         await plugin.saveSettings();
         // Compare against the exact release used by this download.
-        if (!result.catalog) plugin.projectCatalog = await engine.getCatalog({ signal });
+        if (!result.catalog) {
+          plugin.projectCatalog = await engine.getCatalog({ signal });
+          plugin.projectCatalogError = null;
+        }
         await this.refresh({ engine, signal });
         const skipped = result.skippedFiles || [];
         this.setProgress(path, skipped.length ? 0 : 100);
@@ -304,7 +320,12 @@ class KnowledgeLibrary {
     if (!parts) return false;
     const resolved = this.plugin.app.metadataCache?.getFirstLinkpathDest?.(parts.path, sourcePath);
     if (resolved && !isKnowledgePath(resolved.path)) return false;
-    const targets = resolveKnowledgeTargets(raw, sourcePath, this.getEntries());
+    const other = this.plugin.projectCollection === "freud" ? "lacan" : "freud";
+    const alternate = this.plugin.projectCatalogs?.[other]?.knowledgeEntries || [];
+    let targets = resolveKnowledgeTargets(raw, sourcePath, this.getEntries());
+    if (!targets.length) targets = resolveKnowledgeTargets(raw, sourcePath, alternate)
+      .map((entry) => ({ ...entry, collection: other }));
+    else targets = targets.map((entry) => ({ ...entry, collection: this.plugin.projectCollection }));
     if (!targets.length) return false;
     if (resolved && targets.some((target) => target.path === resolved.path)) return true;
     event.preventDefault();

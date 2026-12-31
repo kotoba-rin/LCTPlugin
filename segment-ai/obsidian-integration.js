@@ -9,6 +9,7 @@ const {
   normalizePath,
 } = Obsidian;
 const { SegmentContextResolver } = require("./context-resolver");
+const { bilingualPaths } = require("../src/bilingual-text");
 
 const LACAN_INTERPRETATION_VIEW_TYPE = "lacan-segment-interpretation";
 const AUTO_SCROLL_THRESHOLD_PX = 48;
@@ -186,6 +187,9 @@ const workspaceConversationRenderKey = (conversation) => JSON.stringify({
   requestedId: String(conversation?.requestedId || ""),
   primaryId: String(conversation?.primaryId || ""),
   sourcePath: String(conversation?.sourcePath || ""),
+  originalLabel: conversation?.originalLabel,
+  originalAvailable: conversation?.originalAvailable,
+  translationAvailable: conversation?.translationAvailable,
   analysisMode: String(conversation?.analysisMode || ""),
   projectTranslations: projectTranslationsKey(conversation),
   lessonTitle: String(conversation?.lessonTitle || ""),
@@ -674,7 +678,7 @@ class LacanInterpretationView extends ItemView {
       await this.renderWorkspaceMarkdown(
         markdownEl,
         translation.markdown,
-        translation.sourcePath || conversation.sourcePath.replace("/original/", "/translation/"),
+        translation.sourcePath || bilingualPaths(conversation.sourcePath)?.translationPath || conversation.sourcePath,
         token
       );
       if (token !== this.renderToken) {
@@ -809,6 +813,7 @@ class LacanInterpretationView extends ItemView {
       cls: "lacan-ai-profile-line",
       text: [
         analysisModeLabel(conversation),
+        ...(conversation.originalLabel ? [conversation.originalAvailable ? conversation.originalLabel : "仅中译"] : []),
         conversation.model || "Codex 默认模型",
         conversation.effort || "默认推理强度",
       ].join(" · "),
@@ -817,22 +822,18 @@ class LacanInterpretationView extends ItemView {
 
   renderWorkspaceActions(headerEl, conversation, enabled = true) {
     const actionsEl = headerEl.createDiv("lacan-ai-view-actions");
-    this.createButton(actionsEl, "译文", () => (
-      this.plugin.openSegmentSource?.(
-        conversation.sourcePath.replace(/\/original\//i, "/translation/"),
-        conversation.requestedId
-      )
-    ));
-    const originalPath = conversation.sourcePath.replace(
-      /\/translation\//i,
-      "/original/"
-    );
-    this.createButton(actionsEl, "法文", () => (
-      this.plugin.openSegmentSource?.(
-        originalPath,
-        conversation.requestedId
-      )
-    ));
+    const paths = bilingualPaths(conversation.sourcePath);
+    if (paths && conversation.translationAvailable !== false) {
+      this.createButton(actionsEl, "译文", () => (
+        this.plugin.openSegmentSource?.(paths.translationPath, conversation.requestedId)
+      ));
+    }
+    if (paths && conversation.originalAvailable !== false) {
+      const label = paths.isFreud ? conversation.originalLabel || "原文" : "法文";
+      this.createButton(actionsEl, label, () => (
+        this.plugin.openSegmentSource?.(paths.originalPath, conversation.requestedId)
+      ));
+    }
     if (!enabled || conversation.status === "starting") return;
     if (ACTIVE_GENERATION_STATUSES.has(conversation.status)) {
       this.createButton(
@@ -1480,18 +1481,17 @@ class LacanInterpretationView extends ItemView {
 
   renderActions(headerEl, context, state = this.state) {
     const actionsEl = headerEl.createDiv("lacan-ai-view-actions");
-    this.createButton(actionsEl, "译文", () => (
-      this.plugin.openSegmentSource(
-        context.reference.translationPath,
-        context.reference.requestedId
-      )
-    ));
-    this.createButton(actionsEl, "法文", () => (
-      this.plugin.openSegmentSource(
-        context.reference.originalPath,
-        context.reference.requestedId
-      )
-    ));
+    const reference = context.reference;
+    if (reference.collection !== "freud" || context.analysisMode !== "original" || context.alignedTranslations?.length) {
+      this.createButton(actionsEl, "译文", () => (
+        this.plugin.openSegmentSource(reference.translationPath, reference.requestedId)
+      ));
+    }
+    if (reference.originalPath && context.availability?.originalAvailable !== false) {
+      this.createButton(actionsEl, reference.originalLabel || "法文", () => (
+        this.plugin.openSegmentSource(reference.originalPath, reference.requestedId)
+      ));
+    }
     if (["stale", "failed", "unavailable", "completed"].includes(state.status)) {
       this.createButton(actionsEl, context.analysisMode === "original" ? "重新解析" : "重新解读", () => this.plugin.retrySegmentInterpretation());
     }
@@ -1512,7 +1512,7 @@ class LacanInterpretationView extends ItemView {
     detailsEl.createEl("summary", { text: "当前段落摘要" });
     if (context.analysisMode === "original") {
       detailsEl.createEl("p", {
-        text: context.targetOriginal?.visibleText || context.alignedOriginals?.[0]?.visibleText || "[当前分段没有法文原文]",
+        text: context.targetOriginal?.visibleText || context.alignedOriginals?.[0]?.visibleText || "[当前分段没有原文]",
       });
     }
     detailsEl.createEl("p", {
@@ -1602,13 +1602,12 @@ class LacanInterpretationView extends ItemView {
     }
     switch (status) {
       case "resolving":
-        return "正在读取译文、法文、术语表和关联笔记……";
+        return "正在读取译文、原文、术语表和关联笔记……";
       case "starting":
         return "正在启动只读本地 Agent……";
       case "streaming":
-        return "Agent 正在检索本研讨班资料……";
       case "searching":
-        return "Agent 正在检索本研讨班资料……";
+        return "Agent 正在检索相关资料……";
       case "stale":
         return "请选择“重新解读”以基于当前材料创建新会话。";
       default:

@@ -1,14 +1,109 @@
+const { createHash } = require("crypto");
 const { isDeepStrictEqual } = require("node:util");
 const PROJECT_BASE_PATH = "Lacan-Chinese-Translation-Project.base";
-const PROJECT_BASE_CONTENT = "filters:\n  and:\n    - file.ext == \"md\"\n    - file.inFolder(\"texts\")\n    - file.folder.contains(\"/original\")\n    - file.name.startsWith(\"Leçon-\") || file.name.startsWith(\"Lecon-\") || file.name.startsWith(\"lesson-\")\nformulas:\n  seminarSlug: file.path.split(\"/\")[1]\n  seminarCode: formula.seminarSlug.split(\"-\")[0].lower()\n  seminarOrder: number(formula.seminarCode.replace(\"s19b\", \"19.5\").replace(\"s\", \"\"))\n  seminarGroup: if(formula.seminarOrder < 10, \"0\" + formula.seminarOrder, \"\" + formula.seminarOrder) + \" · \" + formula.seminarSlug\n  lessonPadded: file.basename.replace(\"Leçon-\", \"\").replace(\"Lecon-\", \"\").replace(\"lesson-\", \"\")\n  lessonNumber: number(formula.lessonPadded)\n  lessonId: formula.seminarCode + \"-\" + formula.lessonNumber\n  lessonTitle: formula.lessonId + \" · Leçon \" + formula.lessonPadded\n  originalPath: file.path\n  translationPath: file.path.replace(\"/original/\", \"/translation/\")\n  notesIndexPath: '\"texts/\" + formula.seminarSlug + \"/notes/README.md\"'\n  translationFile: link(formula.translationPath).asFile()\n  translationStatus: if(formula.translationFile, \"已有译文\", \"译文不存在\")\n  translationProgress: if(formula.translationFile, formula.translationFile.properties.translation_progress, 0)\n  translationProgressLabel: if(formula.translationFile, formula.translationFile.properties.translation_progress_label, \"0.00%\")\n  untranslatedCount: if(formula.translationFile, formula.translationFile.properties.untranslated_count, \"\")\n  maxSegmentId: if(formula.translationFile, formula.translationFile.properties.max_segment_id, \"\")\n  original: link(formula.originalPath, \"打开原文\")\n  translation: link(formula.translationPath, if(formula.translationFile, \"打开译文\", \"新建翻译\"))\n  notes: link(formula.notesIndexPath, \"阅读笔记\")\nproperties:\n  formula.lessonTitle:\n    displayName: Leçon\n  formula.lessonId:\n    displayName: 编号\n  formula.seminarSlug:\n    displayName: 研讨班\n  formula.seminarGroup:\n    displayName: 研讨班\n  formula.original:\n    displayName: 原文\n  formula.translation:\n    displayName: 译文\n  formula.notes:\n    displayName: 笔记\n  formula.originalPath:\n    displayName: 原文路径\n  formula.translationPath:\n    displayName: 译文路径\n  formula.notesIndexPath:\n    displayName: 笔记路径\n  formula.translationStatus:\n    displayName: 译文状态\n  formula.translationProgressLabel:\n    displayName: 翻译进度\n  formula.untranslatedCount:\n    displayName: 未译段落\n  formula.maxSegmentId:\n    displayName: 最大分段\n  file.mtime:\n    displayName: 原文最近修改\nviews:\n  - type: lacan-lesson-list\n    name: 文本清单\n    groupBy:\n      property: formula.seminarGroup\n      direction: ASC\n    order: []\n    sort:\n      - property: formula.seminarOrder\n        direction: ASC\n      - property: formula.lessonNumber\n        direction: ASC\n  - type: lacan-knowledge-list\n    name: 知识库\n";
+// Exact factory templates prior to the two-corpus catalog, before and after
+// adding the knowledge view. User-edited filters and formulas are preserved.
+const LEGACY_BASE_HASHES = new Set([
+  "6e1aff1231e3e3b7cb8979cee1cf7bb90e44388ca27b0460fc3364ff8060a440",
+  "80effd9b468cf691edcebf18977f58dbe8c62da651706a273928ed0045de5b8e",
+  "3f4c7a2bb83e47ab02f82338e8d26193b013019f894f23426dca9cf137312320",
+]);
+const PROJECT_BASE_CONTENT = `filters:
+  and:
+    - file.ext == "md"
+    - or:
+        - file.inFolder("texts") && file.folder.endsWith("/original") && file.path.split("/").length == 4 && /^(Leçon|Lecon|lesson)-[0-9]+$/i.matches(file.basename)
+        - (file.inFolder("texts") || file.inFolder("supplement")) && file.folder.endsWith("/translation") && file.path.split("/").length == 4 && /^[0-9]{2}_GW-/.matches(file.path.split("/")[1]) && /^[0-9]{2}-/.matches(file.basename)
+        - file.folder == "appendices/translation" && /^GW-[0-9]{2}-Vorwort-der-Herausgeber$/.matches(file.basename)
+        - file.folder == "appendices/bibliography/translation" && /^GW-[0-9]{2}-Bibliographische-Anmerkung$/.matches(file.basename)
+formulas:
+  isFreud: file.folder.endsWith("/translation")
+  isAppendix: file.inFolder("appendices")
+  isSupplement: file.inFolder("supplement")
+  collection: if(formula.isFreud, "弗洛伊德全集", "拉康研讨班")
+  volumeNo: if(formula.isAppendix, file.basename.split("-")[1], if(formula.isFreud, file.path.split("/")[1].slice(0, 2), ""))
+  seminarSlug: if(formula.isAppendix, "GW-" + formula.volumeNo, file.path.split("/")[1])
+  seminarCode: if(formula.isFreud, if(formula.isSupplement, "freud-nb", "freud-" + formula.volumeNo), formula.seminarSlug.split("-")[0].lower())
+  seminarOrder: if(formula.isFreud, number(formula.volumeNo), number(formula.seminarCode.replace("s19b", "19.5").replace("s", "")))
+  seminarGroup: if(formula.isFreud, "弗洛伊德全集 · " + if(formula.isSupplement, "补遗卷", "GW " + formula.volumeNo), if(formula.seminarOrder < 10, "0" + formula.seminarOrder, "" + formula.seminarOrder) + " · " + formula.seminarSlug)
+  lessonPadded: if(formula.isAppendix, if(file.inFolder("appendices/bibliography"), "附", "序"), if(formula.isFreud, file.basename.slice(0, 2), file.basename.split("-")[1]))
+  lessonNumber: if(formula.isAppendix, if(formula.lessonPadded == "附", 100, -1), number(formula.lessonPadded))
+  lessonId: if(formula.isAppendix, if(formula.lessonPadded == "附", "gw-bib-", "gw-ed-") + formula.volumeNo, formula.seminarCode + "-" + if(formula.isFreud, formula.lessonPadded, formula.lessonNumber))
+  lessonTitle: if(formula.isFreud, file.basename, formula.lessonId + " · Leçon " + formula.lessonPadded)
+  sourcePath: if(formula.isFreud, file.path.replace("/translation/", if(formula.isAppendix, "/", "/original/")), file.path)
+  originalPath: if(formula.isSupplement && !link(formula.sourcePath).asFile(), "", formula.sourcePath)
+  translationPath: if(formula.isFreud, file.path, file.path.replace("/original/", "/translation/"))
+  notesIndexPath: if(formula.isFreud, file.folder.replace("/translation", "/notes/") + formula.lessonId + ".md", "texts/" + formula.seminarSlug + "/notes/README.md")
+  translationFile: link(formula.translationPath).asFile()
+  translationStatus: if(formula.translationFile, "已有译文", "译文不存在")
+  translationProgress: if(formula.isFreud, "", if(formula.translationFile, formula.translationFile.properties.translation_progress, 0))
+  translationProgressLabel: if(formula.isFreud, "", if(formula.translationFile, formula.translationFile.properties.translation_progress_label, "0.00%"))
+  untranslatedCount: if(formula.translationFile && !formula.isFreud, formula.translationFile.properties.untranslated_count, "")
+  maxSegmentId: if(formula.translationFile && !formula.isFreud, formula.translationFile.properties.max_segment_id, "")
+  original: if(formula.originalPath, link(formula.originalPath, "打开原文"), "仅中译")
+  translation: link(formula.translationPath, if(formula.translationFile, "打开译文", "新建翻译"))
+  notes: link(formula.notesIndexPath, "阅读笔记")
+properties:
+  formula.collection:
+    displayName: 文库
+  formula.lessonTitle:
+    displayName: 文本
+  formula.lessonId:
+    displayName: 编号
+  formula.seminarSlug:
+    displayName: 分卷目录
+  formula.seminarGroup:
+    displayName: 分卷
+  formula.original:
+    displayName: 原文
+  formula.translation:
+    displayName: 译文
+  formula.notes:
+    displayName: 笔记
+  formula.originalPath:
+    displayName: 原文路径
+  formula.translationPath:
+    displayName: 译文路径
+  formula.notesIndexPath:
+    displayName: 笔记路径
+  formula.translationStatus:
+    displayName: 译文状态
+  formula.translationProgressLabel:
+    displayName: 翻译进度
+  formula.untranslatedCount:
+    displayName: 未译段落
+  formula.maxSegmentId:
+    displayName: 最大分段
+  file.mtime:
+    displayName: 文本最近修改
+views:
+  - type: lacan-lesson-list
+    name: 文本清单
+    groupBy:
+      property: formula.seminarGroup
+      direction: ASC
+    order: []
+    sort:
+      - property: formula.seminarOrder
+        direction: ASC
+      - property: formula.lessonNumber
+        direction: ASC
+  - type: lacan-knowledge-list
+    name: 知识库
+`;
 
 function migrateProjectBaseContent(contents, { parseYaml, stringifyYaml } = {}) {
   if (typeof contents !== "string") throw new Error("Base 内容必须是文本。");
+  if (contents === PROJECT_BASE_CONTENT) return contents;
+  const newline = contents.includes("\r\n") ? "\r\n" : "\n";
+  const normalized = contents.split(newline).join("\n");
+  if (LEGACY_BASE_HASHES.has(createHash("sha256").update(normalized).digest("hex"))) {
+    return PROJECT_BASE_CONTENT.split("\n").join(newline);
+  }
   const parsed = parseYaml?.(contents);
   if (parsed != null && (typeof parsed !== "object" || Array.isArray(parsed))) throw new Error("Base 配置格式无效，已保留原文件。");
   if (parsed?.views != null && !Array.isArray(parsed.views)) throw new Error("Base 的 views 必须是列表，已保留原文件。");
   if (parsed?.views?.some((view) => view?.type === "lacan-knowledge-list")) return contents;
-  const newline = contents.includes("\r\n") ? "\r\n" : "\n";
   const expected = { ...parsed, views: [...(parsed?.views || []), { type: "lacan-knowledge-list", name: "知识库" }] };
   const verified = (candidate) => {
     if (!parseYaml) return candidate;

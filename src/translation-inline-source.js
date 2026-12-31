@@ -1,11 +1,18 @@
 const { SegmentParser } = require("../segment-ai/segment-parser");
+const { freudParser } = require("./freud-parser");
 
 const defaultParser = new SegmentParser();
 const FOOTNOTE_RE = /^ {0,3}\[\^([^\]\n]+)\]:[^\n]*(?:\r?\n(?:[ \t]*\r?\n)*(?: {2,}|\t)[^\n]*)*/gm;
-const NOTE_LINK_RE = /^[ \t]*(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/im;
+const NOTE_LINK_RE = /^[ \t]*(?:>[ \t]*\r?\n)?(?:>[ \t]*)?(?:\[\[\s*notes\/[^\]\n]+\]\]|\[阅读笔记\]\([^\n)]+\))[ \t]*$/im;
 // Book chapters store anchors and page references on their own lines.
 // Inline anchors in headings and comments inside notes remain part of the body.
 const TEXT_METADATA_RE = /^[ \t]*(?:<a[ \t]+id[ \t]*=[ \t]*(["'])[^"'\r\n]+\1[ \t]*>[ \t]*<\/a>|<!--[ \t]*source-(?:pdf-)?pages?[ \t]*:[^>\r\n]*-->)[ \t]*$/gim;
+const GW_METADATA_RE = /^[ \t]*(?:>[ \t]*)?<!--[ \t]*(?:gw-[\w-]+|source-language)\b[^\n]*?-->[ \t]*$/gim;
+const GW_PREAMBLE_RE = new RegExp([TEXT_METADATA_RE.source, GW_METADATA_RE.source].join("|"), "gim");
+const GW_NAVIGATION_RE = /^<!-- gw-navigation -->\r?\n\[↗\]\([^\n]*\)$/gm;
+const GW_BLOCK_ID_RE = /\^(?:freud|gw-bib|gw-ed)-[\w-]+[ \t]*$/gim;
+const GW_INLINE_ANCHOR_RE = /<!--\s*gw-alias:\s*[\w.-]+\s*-->|<a\s+id=["'][^"']+["']\s*><\/a>/gi;
+const GW_NOTE_RE = /<a\b[^>]*\bhref=["']#(?:freud|gw|nb)-[^>]*>.*?<\/a>|\[[^\]\n]+\]\(#(?:freud|gw|nb)-[\w-]+\)/gi;
 // Consume entire footnotes and navigation links before looking for placeholders inside them.
 const PROTECTED_RE = new RegExp([FOOTNOTE_RE.source, NOTE_LINK_RE.source, /<!--\s*untranslated\s*-->/.source].join("|"), "gim");
 const SEPARATOR_RE = /^(?:[ \t]*)(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
@@ -78,9 +85,17 @@ function replacePlaceholders(markdown, replacement) {
   return markdown.replace(PROTECTED_RE, (match) => match.startsWith("<!--") ? replacement() : match);
 }
 
-function protectedRanges(markdown, allowTextIds) {
+function protectedRanges(markdown, parser) {
   const ranges = [];
-  for (const pattern of allowTextIds ? [PROTECTED_RE, TEXT_METADATA_RE] : [PROTECTED_RE]) {
+  const patterns = [PROTECTED_RE];
+  if (parser.allowTextIds) patterns.push(TEXT_METADATA_RE);
+  if (parser === freudParser) {
+    patterns.push(GW_METADATA_RE, GW_NAVIGATION_RE, GW_BLOCK_ID_RE);
+    // A continuation marker shares a blockquote with its predecessor.
+    const spacer = /\n[ \t]*>\s*$/.exec(markdown);
+    if (spacer) ranges.push({ start: spacer.index, end: markdown.length });
+  }
+  for (const pattern of patterns) {
     for (const match of markdown.matchAll(pattern)) {
       ranges.push({ start: match.index, end: match.index + match[0].length });
     }
@@ -124,7 +139,7 @@ function readTranslationSegment(text, requestedId, parser = defaultParser) {
 function segmentSnapshot(source, marker, normalizedId, parser) {
   const { contentEnd, contentLine } = marker;
   const content = source.slice(marker.end, contentEnd);
-  const ranges = protectedRanges(content, parser.allowTextIds);
+  const ranges = protectedRanges(content, parser);
   const bodyRanges = [];
   const addBody = (start, end) => {
     const raw = content.slice(start, end);
@@ -146,7 +161,8 @@ function segmentSnapshot(source, marker, normalizedId, parser) {
     cursor = range.end;
   }
   addBody(cursor, content.length);
-  const markdown = bodyRanges.map(({ start, end }) => source.slice(start, end).replace(/\r\n/g, "\n")).join("\n\n");
+  const raw = bodyRanges.map(({ start, end }) => source.slice(start, end).replace(/\r\n/g, "\n")).join("\n\n");
+  const markdown = parser === freudParser ? raw.replace(GW_INLINE_ANCHOR_RE, "") : raw;
   return {
     requestedId: normalizedId,
     primaryId: marker.primaryId,
@@ -160,7 +176,29 @@ function segmentSnapshot(source, marker, normalizedId, parser) {
     endLine: bodyRanges[bodyRanges.length - 1]?.endLine ?? contentLine,
     bodyRanges,
     markdown,
+    ...(raw !== markdown ? { raw } : {}),
   };
+}
+
+// Historical segment aliases can sit between two sentences without any
+// whitespace. Keep the marker next to an unchanged sentence; after a full
+// rewrite it still belongs to the same paragraph, never inside a new link.
+function restoreInlineAnchors(snapshot, replacement) {
+  let result = "";
+  let cursor = 0;
+  let skipped = 0;
+  for (const match of snapshot.raw.matchAll(GW_INLINE_ANCHOR_RE)) {
+    const index = match.index - skipped;
+    const left = snapshot.markdown.slice(0, index);
+    const right = snapshot.markdown.slice(index);
+    const offset = replacement.startsWith(left) ? left.length
+      : replacement.endsWith(right) ? replacement.length - right.length : replacement.length;
+    const next = Math.max(cursor, offset);
+    result += replacement.slice(cursor, next) + match[0];
+    cursor = next;
+    skipped += match[0].length;
+  }
+  return result + replacement.slice(cursor);
 }
 
 function lineMatches(original, replacement) {
@@ -220,11 +258,19 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown, parser =
     throw editError("InvalidTranslationSnapshot", "缺少译文编辑的原始段落。请重新打开编辑。");
   }
   const current = readTranslationSegment(source, snapshot.primaryId, parser);
-  if (current.markdown !== snapshot.markdown || current.markerText !== snapshot.markerText
+  if (current.markdown !== snapshot.markdown || current.raw !== snapshot.raw || current.markerText !== snapshot.markerText
       || current.ids.join(" ") !== snapshot.ids.join(" ")) {
     throw editError("TranslationEditConflict", "译文、注释、笔记或分段 ID 已发生变化。请保留当前编辑内容，重新加载后再保存。");
   }
-  const replacement = String(replacementMarkdown ?? "").replace(/\r\n/g, "\n").trim();
+  let replacement = String(replacementMarkdown ?? "").replace(/\r\n/g, "\n").trim();
+  if (replacement === current.markdown) return source;
+  if (parser === freudParser) {
+    const links = value => (value.match(GW_NOTE_RE) || []).join("\n");
+    if (/<!--\s*(?:gw-|source-language\b)|\^(?:freud|gw-bib|gw-ed)-[\w-]+/i.test(replacement)
+        || replacement.search(GW_INLINE_ANCHOR_RE) !== -1 || links(replacement) !== links(current.markdown)) {
+      throw editError("InvalidTranslationEdit", "请保留原注链接，勿加入 GW 元数据、段落别名或定位锚点。");
+    }
+  }
   if (parser.allowTextIds && replacement.search(TEXT_METADATA_RE) !== -1) {
     throw editError("InvalidTranslationEdit", "请勿在段落内容中加入独立的定位锚点或来源页码标记。");
   }
@@ -233,7 +279,10 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown, parser =
       || NOTE_LINK_RE.test(replacement)) {
     throw editError("InvalidTranslationEdit", "请勿在段落内容中加入分段 ID、未翻译标记、全章脚注定义或阅读笔记链接。");
   }
-  if (replacement === current.markdown) return source;
+  if (current.raw !== undefined) {
+    replacement = restoreInlineAnchors(current, replacement);
+    current.markdown = current.raw;
+  }
   const newline = source.includes("\r\n") ? "\r\n" : "\n";
   const bodyRanges = current.bodyRanges;
   if (!bodyRanges.length) {
@@ -249,8 +298,9 @@ function replaceTranslationSegment(text, snapshot, replacementMarkdown, parser =
       // Refill an emptied segment after its anchor and source metadata.
       let offset = 0;
       if (parser.allowTextIds) {
-        for (const match of content.matchAll(TEXT_METADATA_RE)) {
+        for (const match of content.matchAll(parser === freudParser ? GW_PREAMBLE_RE : TEXT_METADATA_RE)) {
           if (content.slice(offset, match.index).trim()) break;
+          if (/<!--\s*gw-(?:navigation|figure|formula)\b/i.test(match[0])) break;
           offset = match.index + match[0].length;
         }
       }

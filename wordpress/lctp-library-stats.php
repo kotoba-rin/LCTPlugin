@@ -2,7 +2,7 @@
 /**
  * Plugin Name: LCTP Library API Statistics
  * Description: Administrator-only aggregate request counts for the public library metadata API.
- * Version: 1.1.1
+ * Version: 1.2.0
  * License: MIT
  */
 
@@ -15,29 +15,33 @@ function lctp_library_stats_table() {
     return $wpdb->prefix . 'lctp_library_api_daily';
 }
 
-function lctp_library_stats_hourly_table() {
+function lctp_library_stats_hourly_table($freud = false) {
     global $wpdb;
-    return $wpdb->prefix . 'lctp_library_api_hourly';
+    return $wpdb->prefix . ($freud ? 'fctp_library_api_hourly' : 'lctp_library_api_hourly');
 }
 
-function lctp_library_stats_install() {
+function lctp_library_stats_install($freud = false) {
     global $wpdb;
-    if (get_option('lctp_library_stats_schema') === '2') {
+    $options = $freud ? 'fctp_library_stats_' : 'lctp_library_stats_';
+    if (get_option($options . 'schema') === '2') {
         return true;
     }
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
     $table = lctp_library_stats_table();
-    $hourly = lctp_library_stats_hourly_table();
+    $hourly = lctp_library_stats_hourly_table($freud);
     $charset = $wpdb->get_charset_collate();
     $previous = $wpdb->suppress_errors(true);
     try {
-        dbDelta("CREATE TABLE $table (
-            request_date date NOT NULL,
-            status_code smallint unsigned NOT NULL,
-            request_count bigint unsigned NOT NULL DEFAULT 0,
-            last_called_at datetime NOT NULL,
-            PRIMARY KEY  (request_date,status_code)
-        ) $charset;");
+        // Only the Lacan endpoint has daily history from before the hourly schema.
+        if (!$freud) {
+            dbDelta("CREATE TABLE $table (
+                request_date date NOT NULL,
+                status_code smallint unsigned NOT NULL,
+                request_count bigint unsigned NOT NULL DEFAULT 0,
+                last_called_at datetime NOT NULL,
+                PRIMARY KEY  (request_date,status_code)
+            ) $charset;");
+        }
         dbDelta("CREATE TABLE $hourly (
             request_date date NOT NULL,
             request_hour tinyint unsigned NOT NULL,
@@ -46,27 +50,29 @@ function lctp_library_stats_install() {
             last_called_at datetime NOT NULL,
             PRIMARY KEY  (request_date,request_hour,status_code)
         ) $charset;");
-        foreach (array($table, $hourly) as $required_table) {
+        $tables = $freud ? array($hourly) : array($table, $hourly);
+        foreach ($tables as $required_table) {
             if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($required_table))) !== $required_table) {
                 return false;
             }
         }
-        add_option('lctp_library_stats_enabled_at', gmdate('Y-m-d H:i:s'), '', false);
-        add_option('lctp_library_stats_hourly_enabled_at', gmdate('Y-m-d H:i:s'), '', false);
-        update_option('lctp_library_stats_schema', '2', false);
+        $enabled = gmdate('Y-m-d H:i:s');
+        add_option($options . 'enabled_at', $enabled, '', false);
+        add_option($options . 'hourly_enabled_at', $enabled, '', false);
+        update_option($options . 'schema', '2', false);
         return true;
     } finally {
         $wpdb->suppress_errors($previous);
     }
 }
 
-function lctp_library_stats_record($status) {
+function lctp_library_stats_record($status, $freud = false) {
     global $wpdb;
     $status = (int) $status;
     if ($status < 100 || $status > 599) {
         return false;
     }
-    if (!lctp_library_stats_install()) {
+    if (!lctp_library_stats_install($freud)) {
         error_log('LCTP library API statistics: statistics storage is unavailable.');
         return false;
     }
@@ -74,7 +80,7 @@ function lctp_library_stats_record($status) {
     $day = $now->format('Y-m-d');
     $hour = (int) $now->format('G');
     $utc = $now->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
-    $table = lctp_library_stats_hourly_table();
+    $table = lctp_library_stats_hourly_table($freud);
     // The old daily table remains read-only history. Each new request has one atomic write.
     $sql = $wpdb->prepare(
         "INSERT INTO $table (request_date,request_hour,status_code,request_count,last_called_at) VALUES (%s,%d,%d,1,%s)
@@ -94,14 +100,14 @@ function lctp_library_stats_record($status) {
 }
 
 function lctp_library_stats_track($served, $response, $request, $server) {
-    $route = rtrim($request->get_route(), '/');
-    if (!$served && strcasecmp($route, '/lctp/v1/project/stats') === 0) {
+    $route = strtolower(rtrim($request->get_route(), '/'));
+    if (!$served && in_array($route, array('/lctp/v1/project/stats', '/lctp/v1/freud/stats'), true)) {
         // Permission failures and REST envelopes do not carry the callback's cache headers.
         $server->send_header('Cache-Control', 'private, no-store');
-    } elseif (strcasecmp($route, '/lctp/v1/project') === 0 && $request->get_method() === 'GET'
+    } elseif (in_array($route, array('/lctp/v1/project', '/lctp/v1/freud'), true) && $request->get_method() === 'GET'
         && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
         try {
-            lctp_library_stats_record($response->get_status());
+            lctp_library_stats_record($response->get_status(), $route === '/lctp/v1/freud');
         } catch (Throwable $error) {
             error_log('LCTP library API statistics: request count could not be saved.');
         }
@@ -148,24 +154,34 @@ function lctp_library_stats_add_count(&$bucket, $status, $count) {
     }
 }
 
-function lctp_library_stats_read($start = null, $end = null) {
+function lctp_library_stats_read($start = null, $end = null, $freud = false) {
     global $wpdb;
     $range = lctp_library_stats_range($start, $end);
     if (is_wp_error($range)) {
         return $range;
     }
-    if (!lctp_library_stats_install()) {
+    if (!lctp_library_stats_install($freud)) {
         return new WP_Error('lctp_stats_unavailable', '暂时无法读取文库接口统计。', array('status' => 503));
     }
     $today = $range['today']->format('Y-m-d');
     $week_start = $range['today']->modify('-6 days')->format('Y-m-d');
     $month_start = $range['today']->modify('-29 days')->format('Y-m-d');
-    $table = lctp_library_stats_table();
-    $hourly_table = lctp_library_stats_hourly_table();
+    $options = $freud ? 'fctp_library_stats_' : 'lctp_library_stats_';
+    $hourly_table = lctp_library_stats_hourly_table($freud);
     $start_date = $range['start']->format('Y-m-d');
     $end_date = $range['end']->format('Y-m-d');
-    $source = "(SELECT request_date,status_code,request_count,last_called_at FROM $table
-                UNION ALL SELECT request_date,status_code,request_count,last_called_at FROM $hourly_table) AS api_requests";
+    $source = $hourly_table;
+    $legacy = '';
+    $params = array($today, $week_start, $today, $month_start, $today);
+    if (!$freud) {
+        $table = lctp_library_stats_table();
+        $source = "(SELECT request_date,status_code,request_count,last_called_at FROM $table
+                    UNION ALL SELECT request_date,status_code,request_count,last_called_at FROM $hourly_table) AS api_requests";
+        $legacy = "UNION ALL
+                   SELECT request_date,NULL,status_code,request_count,0,0,0,NULL,request_count FROM $table
+                   WHERE request_date BETWEEN %s AND %s";
+        array_push($params, $start_date, $end_date);
+    }
     // Read all three aggregates in one statement so new requests cannot split the report across snapshots.
     $sql = $wpdb->prepare(
         "SELECT NULL AS day_bucket,NULL AS hour_bucket,status_code,SUM(request_count) AS total,
@@ -173,9 +189,7 @@ function lctp_library_stats_read($start = null, $end = null) {
          SUM(CASE WHEN request_date BETWEEN %s AND %s THEN request_count ELSE 0 END) AS last_7_days,
          SUM(CASE WHEN request_date BETWEEN %s AND %s THEN request_count ELSE 0 END) AS last_30_days,
          MAX(last_called_at) AS last_called_at,0 AS legacy_count FROM $source GROUP BY status_code
-         UNION ALL
-         SELECT request_date,NULL,status_code,request_count,0,0,0,NULL,request_count FROM $table
-         WHERE request_date BETWEEN %s AND %s
+         $legacy
          UNION ALL
          SELECT request_date,NULL,status_code,SUM(request_count),0,0,0,NULL,0 FROM $hourly_table
          WHERE request_date BETWEEN %s AND %s GROUP BY request_date,status_code
@@ -183,7 +197,7 @@ function lctp_library_stats_read($start = null, $end = null) {
          SELECT NULL,request_hour,status_code,SUM(request_count),0,0,0,NULL,0 FROM $hourly_table
          WHERE request_date BETWEEN %s AND %s GROUP BY request_hour,status_code
          ORDER BY status_code",
-        $today, $week_start, $today, $month_start, $today, $start_date, $end_date, $start_date, $end_date, $start_date, $end_date
+        array_merge($params, array($start_date, $end_date, $start_date, $end_date))
     );
     $previous = $wpdb->suppress_errors(true);
     try {
@@ -240,10 +254,10 @@ function lctp_library_stats_read($start = null, $end = null) {
     }
     $range_totals['legacy_requests'] = $legacy_requests;
     return array(
-        'enabled_at' => get_option('lctp_library_stats_enabled_at'),
-        'hourly_enabled_at' => get_option('lctp_library_stats_hourly_enabled_at'),
+        'enabled_at' => get_option($options . 'enabled_at'),
+        'hourly_enabled_at' => get_option($options . 'hourly_enabled_at'),
         'timezone' => wp_timezone_string(),
-        'endpoint' => rest_url('lctp/v1/project'),
+        'endpoint' => rest_url($freud ? 'lctp/v1/freud' : 'lctp/v1/project'),
         'summary' => $summary,
         'by_status' => $statuses,
         'daily' => array_values($daily),
@@ -253,8 +267,8 @@ function lctp_library_stats_read($start = null, $end = null) {
     );
 }
 
-function lctp_library_stats_response($request = null) {
-    $stats = lctp_library_stats_read($request ? $request->get_param('start') : null, $request ? $request->get_param('end') : null);
+function lctp_library_stats_response($request = null, $freud = false) {
+    $stats = lctp_library_stats_read($request ? $request->get_param('start') : null, $request ? $request->get_param('end') : null, $freud);
     if (is_wp_error($stats)) {
         $status = $stats->get_error_code() === 'lctp_stats_invalid_range' ? 400 : 503;
         return new WP_REST_Response(array('code' => $stats->get_error_code(), 'message' => $stats->get_error_message()), $status, array('Cache-Control' => 'private, no-store'));
@@ -272,11 +286,26 @@ function lctp_library_stats_page() {
     }
     $start = isset($_GET['start']) ? wp_unslash($_GET['start']) : null;
     $end = isset($_GET['end']) ? wp_unslash($_GET['end']) : null;
-    $stats = lctp_library_stats_read($start, $end);
+    $page = isset($_GET['page']) && is_string($_GET['page']) ? wp_unslash($_GET['page']) : 'lctp-library-stats';
+    if (!in_array($page, array('lctp-library-stats', 'lctp-library-stats-plugin', 'lctp-library-stats-matomo'), true)) {
+        $page = 'lctp-library-stats';
+    }
+    $collection = ($_GET['collection'] ?? '') === 'freud' ? 'freud' : 'lacan';
+    $stats = lctp_library_stats_read($start, $end, $collection === 'freud');
     echo '<div class="wrap"><h1>文库接口统计</h1>';
+    echo '<nav class="nav-tab-wrapper" aria-label="选择文库">';
+    foreach (array('lacan' => '拉康研讨班', 'freud' => '弗洛伊德全集') as $key => $label) {
+        $query = array('page' => $page, 'collection' => $key);
+        if (!is_wp_error($stats) && $start && $end) {
+            $query += array('start' => $stats['range']['start'], 'end' => $stats['range']['end']);
+        }
+        $attributes = $collection === $key ? 'class="nav-tab nav-tab-active" aria-current="page"' : 'class="nav-tab"';
+        echo '<a ' . $attributes . ' href="?' . esc_attr(http_build_query($query)) . '">' . esc_html($label) . '</a>';
+    }
+    echo '</nav>';
     if (is_wp_error($stats)) {
         echo '<div class="notice notice-error"><p>' . esc_html($stats->get_error_message()) . '</p></div>';
-        echo '<p><a class="button" href="' . esc_url(admin_url('tools.php?page=lctp-library-stats')) . '">返回默认统计</a></p></div>';
+        echo '<p><a class="button" href="?' . esc_attr(http_build_query(array('page' => $page, 'collection' => $collection))) . '">返回默认统计</a></p></div>';
         return;
     }
     echo '<p>统计接口：<code>GET ' . esc_html($stats['endpoint']) . '</code></p>';
@@ -300,22 +329,21 @@ function lctp_library_stats_page() {
         echo '<div class="lctp-stats-card"><div>' . esc_html($label) . '</div><strong>' . esc_html(number_format_i18n($stats['summary'][$key])) . '</strong></div>';
     }
     echo '</div><p class="lctp-stats-help">每次到达 WordPress 的 GET 请求计 1 次，包含 304 缓存校验和失败响应。HEAD、OPTIONS、后台查看统计不计入。次数不代表下载量或使用人数；不含静态清单、ZIP、正文与附件下载，也不含启用前历史请求。仅保存日期、小时、响应状态和汇总次数，不保存 IP、访问者标识或请求内容。</p>';
-    $page = isset($_GET['page']) && is_string($_GET['page']) ? wp_unslash($_GET['page']) : 'lctp-library-stats';
-    if (!in_array($page, array('lctp-library-stats', 'lctp-library-stats-plugin', 'lctp-library-stats-matomo'), true)) {
-        $page = 'lctp-library-stats';
-    }
     echo '<h2>选择统计时间段</h2><form method="get" class="lctp-stats-filter">';
     echo '<input type="hidden" name="page" value="' . esc_attr($page) . '">';
+    echo '<input type="hidden" name="collection" value="' . esc_attr($collection) . '">';
     echo '<label>开始日期 <input type="date" name="start" required value="' . esc_attr($stats['range']['start']) . '"></label>';
     echo '<label>结束日期 <input type="date" name="end" required max="' . esc_attr(current_datetime()->format('Y-m-d')) . '" value="' . esc_attr($stats['range']['end']) . '"></label>';
     echo '<button type="submit" class="button button-primary">查看统计</button>';
     foreach (array(1 => '今天', 7 => '近 7 天', 30 => '近 30 天') as $days => $label) {
-        $query = array('page' => $page, 'start' => current_datetime()->modify('-' . ($days - 1) . ' days')->format('Y-m-d'), 'end' => current_datetime()->format('Y-m-d'));
+        $query = array('page' => $page, 'collection' => $collection, 'start' => current_datetime()->modify('-' . ($days - 1) . ' days')->format('Y-m-d'), 'end' => current_datetime()->format('Y-m-d'));
         echo '<a class="button" href="?' . esc_attr(http_build_query($query)) . '">' . esc_html($label) . '</a>';
     }
     echo '</form><p><strong>所选时间段：' . esc_html($stats['range']['start']) . ' 至 ' . esc_html($stats['range']['end']) . '，共 ' . esc_html(number_format_i18n($stats['range']['total'])) . ' 次调用。</strong> 日期含首尾两天，最多查询 366 天。</p>';
     echo '<h2>一天中各时段的调用分布</h2><p>将所选日期范围内的调用按站点时区汇总到 00—23 时。</p>';
-    echo '<p class="lctp-stats-help">小时统计开始于 ' . esc_html(lctp_library_stats_display_time($stats['hourly_enabled_at'])) . '。所选范围内有 ' . esc_html(number_format_i18n($stats['range']['legacy_requests'])) . ' 次旧版调用仅有日期，已保留在累计和每日统计中，不分摊到小时。</p>';
+    if ($collection === 'lacan') {
+        echo '<p class="lctp-stats-help">小时统计开始于 ' . esc_html(lctp_library_stats_display_time($stats['hourly_enabled_at'])) . '。所选范围内有 ' . esc_html(number_format_i18n($stats['range']['legacy_requests'])) . ' 次旧版调用仅有日期，已保留在累计和每日统计中，不分摊到小时。</p>';
+    }
     $maximum = max(1, max(array_column($stats['hourly'], 'total')));
     echo '<div class="lctp-stats-chart-wrap"><div class="lctp-stats-chart" role="img" aria-label="所选日期内各小时的调用次数，详细数字见下方表格">';
     foreach ($stats['hourly'] as $row) {
@@ -364,6 +392,11 @@ add_action('rest_api_init', function () {
     register_rest_route('lctp/v1', '/project/stats', array(
         'methods' => 'GET',
         'callback' => 'lctp_library_stats_response',
+        'permission_callback' => 'lctp_library_stats_permission',
+    ));
+    register_rest_route('lctp/v1', '/freud/stats', array(
+        'methods' => 'GET',
+        'callback' => function ($request) { return lctp_library_stats_response($request, true); },
         'permission_callback' => 'lctp_library_stats_permission',
     ));
 });

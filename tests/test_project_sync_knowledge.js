@@ -249,9 +249,14 @@ async function run() {
   const removed = release({ [other]: contents[other], [image]: contents[image] }, "v3", [metadata[1]]);
   const beforeRemoved = new Map(storage.files);
   const removedEngine = create(storage, removed);
-  assert.strictEqual((await removedEngine.syncKnowledgeEntry(card)).removed, true);
-  assert.deepStrictEqual(storage.files, beforeRemoved, "removed upstream cards never alter files or baselines");
-  assert.strictEqual((await removedEngine.getKnowledgeEntryStatuses(await removedEngine.getCatalog()))[card].status, "removed");
+  const removal = await removedEngine.syncKnowledgeEntry(card);
+  assert.strictEqual(removal.removed, true);
+  const offlineCatalog = await offline.readCachedCatalog();
+  assert.deepStrictEqual(offlineCatalog, removal.catalog, "removed cards must not return as published after an offline restart");
+  assert.strictEqual((await offline.getKnowledgeEntryStatuses(offlineCatalog))[card].status, "removed");
+  const afterRemoved = new Map(storage.files);
+  for (const files of [beforeRemoved, afterRemoved]) files.delete(`${stateDir}/catalog.json`);
+  assert.deepStrictEqual(afterRemoved, beforeRemoved, "only the catalog changes when an upstream card is removed");
 
   const missing = release(contents);
   missing.resources.delete(missing.files.find((item) => item.path === pdf).url);

@@ -19,13 +19,13 @@ const verifyFile = (bytes, file) => {
   if (bytes.byteLength !== file.size || sha256(bytes) !== file.sha256) throw new Error(`文件校验失败：${file.path}`);
   return bytes;
 };
-const unpackArchive = async (bytes, files, signal) => {
+const unpackArchive = async (bytes, files, signal, collection) => {
   checkCancelled(signal);
   bytes = asBytes(bytes);
   if (bytes.byteLength > MAX_ARCHIVE_BYTES) throw new Error("完整文库下载包超出大小限制。");
   const expected = new Map(files.map((file) => [file.path, file]));
   const totalExpected = files.reduce((total, file) => {
-    validateContentPath(file.path);
+    validateContentPath(file.path, collection);
     if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > 64 * 1024 * 1024) throw new Error("下载包的文件大小超出限制。");
     return total + file.size;
   }, 0);
@@ -37,7 +37,7 @@ const unpackArchive = async (bytes, files, signal) => {
   let totalOutput = 0;
   const stream = new Unzip((entry) => {
     checkCancelled(signal);
-    validateContentPath(entry.name);
+    validateContentPath(entry.name, collection);
     const file = expected.get(entry.name);
     if (!file || seen.has(entry.name) || (entry.originalSize !== undefined && entry.originalSize !== file.size)
       || (entry.size !== undefined && entry.size > bytes.byteLength)) throw new Error(`下载包中的文件不符合清单：${entry.name}`);
@@ -81,10 +81,10 @@ const unpackArchive = async (bytes, files, signal) => {
   }
 };
 
-const downloadArchive = async (transport, latest, files, signal) => {
+const downloadArchive = async (transport, latest, files, signal, collection) => {
   const archive = await fetchBytes(transport, latest.archive_url, { signal, maxBytes: Math.min(MAX_ARCHIVE_BYTES, latest.archive_size) });
   if (archive.byteLength !== latest.archive_size || sha256(archive) !== latest.archive_sha256) throw new Error("完整文库下载包校验失败。");
-  return unpackArchive(archive, files, signal);
+  return unpackArchive(archive, files, signal, collection);
 };
 
 module.exports = { checkCancelled, fetchBytes, verifyFile, unpackArchive, downloadArchive };

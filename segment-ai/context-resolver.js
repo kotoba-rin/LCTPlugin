@@ -1,10 +1,13 @@
 const { createHash } = require("crypto");
 const { SegmentContextError, SegmentParser } = require("./segment-parser");
+const { freudParser } = require("../src/freud-parser");
+const { freudDocument, findVolumeGlossary, freudBlocks, freudReference } = require("./freud-context");
 
 const TRANSLATION_PATH_RE = /^texts\/([^/]+)\/translation\/((?:Leçon|Lecon|lesson)-(\d+)\.md)$/i;
 const ORIGINAL_PATH_RE = /^texts\/([^/]+)\/original\/((?:Leçon|Lecon|lesson)-(\d+)\.md)$/i;
 const NOTE_LINK_RE = /\[\[\s*([^|\]#]+)(?:#[^|\]]*)?(?:\|[^\]]*)?\]\]/g;
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+const NOTE_ID_RE = /\b(?:s\d+[a-z]?-\d+-\d+|(?:freud-(?:\d{2}|nb)-\d{2}|gw-(?:ed|bib)-\d{2})-\d{4})\b/gi;
 const CONTEXT_VERSION = "1";
 
 class SegmentContextResolver {
@@ -19,37 +22,46 @@ class SegmentContextResolver {
 
   async resolve(translationPath, requestedId) {
     const normalizedPath = normalizeVaultPath(translationPath);
-    const normalizedId = this.parser.normalizeId(requestedId);
-    if (ORIGINAL_PATH_RE.test(normalizedPath)) {
-      return this.resolveOriginal(normalizedPath, normalizedId);
+    const freud = freudDocument(normalizedPath, requestedId);
+    const parser = freud ? freudParser : this.parser;
+    const normalizedId = parser.normalizeId(requestedId);
+    if (freud ? normalizedPath === freud.originalPath : ORIGINAL_PATH_RE.test(normalizedPath)) {
+      return this.resolveOriginal(normalizedPath, normalizedId, freud);
     }
-    const pathInfo = translationPathInfo(normalizedPath);
-    validateLessonIdentity(pathInfo.lessonNumber, normalizedId);
+    const pathInfo = freud || translationPathInfo(normalizedPath);
+    if (!freud) validateLessonIdentity(pathInfo.lessonNumber, normalizedId);
 
     const translationText = await this.readRequired(
       normalizedPath,
       "SegmentNotFound",
       `找不到译文文件：${normalizedPath}`
     );
-    const translationBlocks = this.parser.parse(translationText, normalizedPath);
-    const targetTranslation = this.parser.findByRequestedId(translationBlocks, normalizedId);
+    const translationBlocks = freud
+      ? freudBlocks(translationText, normalizedPath, freud, [normalizedId])
+      : parser.parse(translationText, normalizedPath);
+    const targetTranslation = parser.findByRequestedId(translationBlocks, normalizedId);
+    if (freud) {
+      for (const id of targetTranslation.ids) parser.findByRequestedId(translationBlocks, id);
+    }
     const targetIndex = translationBlocks.indexOf(targetTranslation);
 
-    const originalPath = normalizedPath.replace("/translation/", "/original/");
-    const originalText = await this.readRequired(
-      originalPath,
-      "OriginalMissing",
-      `找不到对应法文原文：${originalPath}`
-    );
-    const originalBlocks = this.parser.parse(originalText, originalPath);
-    const alignedOriginalMatches = targetTranslation.ids.map((id) => {
+    const originalPath = freud?.originalPath || normalizedPath.replace("/translation/", "/original/");
+    const originalText = await this.readOptional(originalPath);
+    const sourceLabel = freud ? "原文" : "法文原文";
+    if (!originalText && !freud?.supplement) {
+      throw new SegmentContextError("OriginalMissing", `找不到对应${sourceLabel}：${originalPath}`);
+    }
+    const originalBlocks = freud
+      ? freudBlocks(originalText, originalPath, freud, targetTranslation.ids)
+      : parser.parse(originalText, originalPath);
+    const alignedOriginalMatches = !originalText ? [] : targetTranslation.ids.map((id) => {
       try {
-        return this.parser.findByRequestedId(originalBlocks, id);
+        return parser.findByRequestedId(originalBlocks, id);
       } catch (error) {
         if (error instanceof SegmentContextError) {
           throw new SegmentContextError(
             "OriginalMissing",
-            `法文原文缺少或无法唯一解析分段 ${id}：${originalPath}`
+            `${sourceLabel}缺少或无法唯一解析分段 ${id}：${originalPath}`
           );
         }
         throw error;
@@ -57,8 +69,9 @@ class SegmentContextResolver {
     });
     const alignedOriginals = uniqueBlocks(alignedOriginalMatches);
 
-    const glossaryPath = `texts/${pathInfo.seminarSlug}/glossary.md`;
-    const glossaryText = await this.readOptional(glossaryPath);
+    if (freud) freud.glossaryPath = await findVolumeGlossary(freud, this.listMarkdownPaths);
+    const glossaryPath = freud ? freud.glossaryPath : `texts/${pathInfo.seminarSlug}/glossary.md`;
+    const glossaryText = glossaryPath ? await this.readOptional(glossaryPath) : null;
     const glossaryEntries = matchGlossaryEntries(
       glossaryText,
       [
@@ -68,6 +81,7 @@ class SegmentContextResolver {
     );
     const linkedNotes = await this.resolveLinkedNotes({
       seminarSlug: pathInfo.seminarSlug,
+      rootPath: freud?.rootPath,
       translationMarkdown: targetTranslation.markdown,
       segmentIds: targetTranslation.ids,
     });
@@ -75,66 +89,71 @@ class SegmentContextResolver {
       Boolean(targetTranslation.visibleText)
       && !/<!--\s*untranslated\s*-->/i.test(targetTranslation.markdown)
     );
-    const warnings = availabilityWarnings({
-      translationAvailable,
-      glossaryAvailable: glossaryText !== null,
-      linkedNotesAvailable: linkedNotes.length > 0,
-    });
+    const originalAvailable = alignedOriginalMatches.length === targetTranslation.ids.length;
+    if (!originalAvailable && !translationAvailable) {
+      throw new SegmentContextError("SegmentNotFound", "当前分段无可用译文或原文。");
+    }
     const reference = {
-      seminarCode: normalizedId.split("-")[0],
-      seminarSlug: pathInfo.seminarSlug,
-      lessonNumber: pathInfo.lessonNumber,
+      ...(freud ? freudReference(freud, originalText, translationText, [targetTranslation, ...alignedOriginals]) : {
+        seminarCode: normalizedId.split("-")[0],
+        seminarSlug: pathInfo.seminarSlug,
+        lessonNumber: pathInfo.lessonNumber,
+      }),
       requestedId: normalizedId,
       primaryId: targetTranslation.primaryId,
       coveredIds: [...targetTranslation.ids],
       translationPath: normalizedPath,
-      originalPath,
+      originalPath: originalAvailable ? originalPath : null,
+    };
+    const availability = {
+      translationAvailable,
+      originalAvailable,
+      glossaryAvailable: glossaryText !== null,
+      linkedNotesAvailable: linkedNotes.length > 0,
     };
     const context = {
       reference,
-      targetTranslation,
-      alignedOriginals,
+      targetTranslation: freud ? withReferencedFootnotes(targetTranslation, translationText) : targetTranslation,
+      alignedOriginals: freud ? alignedOriginals.map((block) => withReferencedFootnotes(block, originalText)) : alignedOriginals,
       previousTranslation: translationBlocks[targetIndex - 1],
       nextTranslation: translationBlocks[targetIndex + 1],
       glossaryEntries,
       linkedNotes,
       lessonTitle: firstMarkdownHeading(translationText),
-      availability: {
-        translationAvailable,
-        originalAvailable: alignedOriginalMatches.length === targetTranslation.ids.length,
-        glossaryAvailable: glossaryText !== null,
-        linkedNotesAvailable: linkedNotes.length > 0,
-        warnings,
-      },
+      availability: { ...availability, warnings: availabilityWarnings(availability, reference) },
     };
     context.contextHash = contextHash(context);
     return context;
   }
 
-  async resolveOriginal(originalPath, requestedId) {
+  async resolveOriginal(originalPath, requestedId, freud = freudDocument(originalPath, requestedId)) {
+    const parser = freud ? freudParser : this.parser;
     const pathMatch = originalPath.match(ORIGINAL_PATH_RE);
-    const seminarSlug = pathMatch[1];
-    const lessonNumber = Number(pathMatch[3]);
-    validateLessonIdentity(lessonNumber, requestedId);
+    const lessonNumber = Number(pathMatch?.[3]);
+    if (!freud) validateLessonIdentity(lessonNumber, requestedId);
     const originalText = await this.readRequired(
       originalPath,
       "OriginalMissing",
-      `找不到法文原文：${originalPath}`
+      `找不到${freud ? "原文" : "法文原文"}：${originalPath}`
     );
-    const originalBlocks = this.parser.parse(originalText, originalPath);
-    const targetOriginal = this.parser.findByRequestedId(originalBlocks, requestedId);
+    const originalBlocks = freud
+      ? freudBlocks(originalText, originalPath, freud, [requestedId])
+      : parser.parse(originalText, originalPath);
+    const targetOriginal = parser.findByRequestedId(originalBlocks, requestedId);
     // Every covered ID must still identify this exact original block uniquely.
     for (const id of targetOriginal.ids) {
-      this.parser.findByRequestedId(originalBlocks, id);
+      parser.findByRequestedId(originalBlocks, id);
     }
     const originalIndex = originalBlocks.indexOf(targetOriginal);
-    const translationPath = originalPath.replace(/\/original\//i, "/translation/");
+    const translationPath = freud?.translationPath || originalPath.replace(/\/original\//i, "/translation/");
     const translationText = await this.readOptional(translationPath);
-    const translationBlocks = this.parser.parse(translationText, translationPath);
+    const translationBlocks = freud
+      ? freudBlocks(translationText, translationPath, freud, targetOriginal.ids)
+      : parser.parse(translationText, translationPath);
     const missingTranslationIds = [];
     const alignedTranslations = uniqueBlocks(targetOriginal.ids.flatMap((id) => {
       try {
-        return [this.parser.findByRequestedId(translationBlocks, id)];
+        return [parser.findByRequestedId(translationBlocks, id)];
       } catch (error) {
         if (error instanceof SegmentContextError && error.code === "SegmentNotFound") {
           missingTranslationIds.push(id);
@@ -160,9 +179,11 @@ class SegmentContextResolver {
     const context = {
       analysisMode: "original",
       reference: {
-        seminarCode: requestedId.split("-")[0],
-        seminarSlug,
-        lessonNumber,
+        ...(freud ? freudReference(freud, originalText, translationText, [targetOriginal, ...alignedTranslations]) : {
+          seminarCode: requestedId.split("-")[0],
+          seminarSlug: pathMatch[1],
+          lessonNumber,
+        }),
         requestedId,
         primaryId: targetOriginal.primaryId,
         coveredIds: [...targetOriginal.ids],
@@ -188,8 +209,8 @@ class SegmentContextResolver {
     return context;
   }
 
-  async resolveLinkedNotes({ seminarSlug, translationMarkdown, segmentIds }) {
-    const notesRoot = `texts/${seminarSlug}/notes/`;
+  async resolveLinkedNotes({ seminarSlug, rootPath, translationMarkdown, segmentIds }) {
+    const notesRoot = (rootPath || `texts/${seminarSlug}`) + "/notes/";
     const explicit = explicitNotePaths(translationMarkdown, notesRoot);
     const listed = (await this.listMarkdownPaths(notesRoot))
       .map(normalizeVaultPath)
@@ -209,7 +230,7 @@ class SegmentContextResolver {
         path: notePath,
         title: noteTitle(noteText, notePath),
         relatedIds: frontmatterSegmentIds(noteText),
-        excerpt: noteExcerpt(noteText),
+        excerpt: noteExcerpt(noteText, segmentIds),
       });
     }
     return notes;
@@ -357,8 +378,10 @@ const frontmatterSegmentValues = (text) => {
   const values = [];
   let collecting = false;
   for (const line of lines) {
-    if (/^segments\s*:/i.test(line.trim())) {
+    const key = line.trim().match(/^segments\s*:\s*(.*)$/i);
+    if (key) {
       collecting = true;
+      if (key[1]) values.push(key[1]);
       continue;
     }
     if (!collecting) {
@@ -376,19 +399,17 @@ const frontmatterSegmentValues = (text) => {
   return values;
 };
 
-const frontmatterSegmentIds = (text) => {
-  const parser = new SegmentParser();
-  return parser.mergeIds(...frontmatterSegmentValues(text).map((value) => parser.idsFromText(value)));
-};
+const noteIds = (value) => String(value).toLowerCase().match(NOTE_ID_RE) || [];
+const frontmatterSegmentIds = (text) => [...new Set(frontmatterSegmentValues(text).flatMap(noteIds))];
 
 const frontmatterReferencesIds = (text, segmentIds) => {
   const targets = new Set(segmentIds || []);
   for (const value of frontmatterSegmentValues(text)) {
-    const directIds = new SegmentParser().idsFromText(value);
+    const directIds = noteIds(value);
     if (directIds.some((id) => targets.has(id))) {
       return true;
     }
-    const range = value.match(/^(s\d+[a-z]?-\d+)-(\d+)\s*[~～—–]\s*(\d+)$/i);
+    const range = value.match(/^([\w-]+)-(\d+)\s*[~～—–]\s*(\d+)$/i);
     if (!range) {
       continue;
     }
@@ -413,22 +434,38 @@ const noteTitle = (text, path) => {
   return firstMarkdownHeading(text) || path.split("/").pop().replace(/\.md$/i, "");
 };
 
-const noteExcerpt = (text) => String(text || "")
-  .replace(FRONTMATTER_RE, "")
-  .trim()
-  .slice(0, 1200);
+const noteExcerpt = (text, segmentIds) => {
+  const body = String(text || "").replace(FRONTMATTER_RE, "").trim();
+  // A chapter file holds many independent segments. A leading excerpt can
+  // expose unrelated personal notes and miss the requested passage entirely.
+  const sections = body.replace(/^<!--\s*reading-note-segment:[^\n]+-->\s*$/gm, "")
+    .split(/(?=^##[ \t]+(?:s\d+|freud-|gw-)[\w-]+[ \t]*\r?$)/im)
+    .filter((section) => /^## /.test(section));
+  if (!sections.length) return body.slice(0, 1200);
+  const passages = sections.filter((section) => {
+    const heading = section.split("\n", 1)[0];
+    const ids = section.match(/<!--\s*ids?\s*:[^>]+-->/gi) || [];
+    return noteIds([heading, ...ids].join(" ")).some((id) => segmentIds.includes(id));
+  });
+  const excerpt = passages.map((section) => section.trim()).join("\n\n");
+  // Plugin-generated sections end with the user's own reading notes.
+  return excerpt.length > 1200 ? excerpt.slice(0, 300) + "\n…\n" + excerpt.slice(-897) : excerpt;
+};
 
 const firstMarkdownHeading = (text) => (
   String(text || "").match(/^#\s+(.+?)\s*$/m)?.[1]?.trim() || undefined
 );
 
-const availabilityWarnings = ({ translationAvailable, glossaryAvailable, linkedNotesAvailable }) => {
+const availabilityWarnings = ({ translationAvailable, originalAvailable, glossaryAvailable, linkedNotesAvailable }, reference) => {
   const warnings = [];
+  if (!originalAvailable) {
+    warnings.push("补遗卷当前仅有中文译文，无法核对原文，不得据译文反推原词。");
+  }
   if (!translationAvailable) {
-    warnings.push("当前分段没有可用中文译文，将仅依据法文原文解释。");
+    warnings.push(`当前分段没有可用中文译文，将仅依据${reference.originalLabel || "法文原文"}解释。`);
   }
   if (!glossaryAvailable) {
-    warnings.push("当前研讨班没有可用术语表。");
+    warnings.push(reference.collection === "freud" ? "当前卷没有可用术语表。" : "当前研讨班没有可用术语表。");
   }
   if (!linkedNotesAvailable) {
     warnings.push("当前分段没有找到显式关联的阅读笔记。");
@@ -455,7 +492,11 @@ const contextHash = (context) => {
   const hashInput = {
     version: CONTEXT_VERSION,
     analysisMode: context.analysisMode,
+    lessonTitle: context.reference.collection === "freud" ? context.lessonTitle : undefined,
     reference: {
+      collection: context.reference.collection,
+      originalLanguage: context.reference.originalLanguage,
+      glossaryPath: context.reference.glossaryPath,
       seminarCode: context.reference.seminarCode,
       seminarSlug: context.reference.seminarSlug,
       lessonNumber: context.reference.lessonNumber,

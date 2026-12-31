@@ -110,6 +110,13 @@ async function run() {
   assert.equal(modern[0].markdown, "第一句。第二句。");
   assert.equal(modern[0].bodyLine, 3);
   assert.equal(modern[1].bodyLine, 6);
+  const linked = freudParser.parse([
+    "> <!-- id: freud-01-05-0960 -->",
+    "> <!-- gw-note-head: freud-01-05-0959 -->",
+    "> 续注", ">", "> [[notes/freud-01-05#freud-01-05-0960|阅读笔记]]",
+  ].join("\r\n"), path);
+  assert.match(linked[0].markdown, /阅读笔记/);
+  assert.equal(linked[0].visibleText, "> 续注", "reading-note helpers are not source text for interpretation");
   console.log("Freud bilingual parsing tests passed");
 }
 

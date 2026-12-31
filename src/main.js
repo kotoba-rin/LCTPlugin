@@ -6,6 +6,7 @@ const {
 } = require("./bilingual-reading-view");
 const { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, textParser, freudParser } = require("./bilingual-text");
 const freud = require("./freud-reading");
+const freudStudy = require("./freud-study");
 const { captureMarkdownReadingPosition } = require("./reading-position");
 const { FrenchDictionaryService } = require("./french-dictionary-service");
 const { FrenchLookupPopup } = require("./french-lookup-popup");
@@ -21,7 +22,7 @@ const { createPluginRequest } = require("./plugin-http-request");
 const { PROJECT_BASE_PATH, PROJECT_BASE_CONTENT, migrateProjectBaseContent } = require("./project-library-base");
 const { KnowledgeLibrary } = require("./knowledge-library");
 const { createKnowledgeBasesViewClass } = require("./knowledge-library-view");
-const { formatSkipNotice } = require("./project-sync-status");
+const { formatSkipNotice, resyncHelp } = require("./project-sync-status");
 const { ProjectSyncReportModal } = require("./project-sync-report");
 const {
   Component,
@@ -34,6 +35,7 @@ const {
 } = Obsidian;
 const {
   DEFAULT_INTERPRETATION_PROMPT,
+  DEFAULT_FREUD_INTERPRETATION_PROMPT,
   InterpretationPromptBuilder,
   resolveConfiguredInterpretationPrompt,
 } = require("../segment-ai/domain");
@@ -90,8 +92,8 @@ const MarkdownRenderComponent = Component || class {
 };
 
 const LESSON_FILE_RE = /^(?:Leçon|Lecon|lesson)-(\d+)\.md$/i;
-const READING_NOTE_PATH_RE = /^texts\/([^/]+)\/notes\/(.+\.md)$/i;
-const SEGMENT_ID_ANCHOR_LINE_RE = /<!--\s*id\s*:?\s*(s\d+[a-z]?-\d+-\d+)\s*-->/i;
+const READING_NOTE_PATH_RE = /^(?:(?:texts|supplement)\/[^/]+|appendices(?:\/bibliography)?)\/notes\/.+\.md$/i;
+const SEGMENT_ID_ANCHOR_LINE_RE = /<!--\s*id\s*:?\s*(s\d+[a-z]?-\d+-\d+|(?:freud-(?:\d{2}|nb)-\d{2}|gw-(?:ed|bib)-\d{2})-\d{4})\s*-->/i;
 const SEGMENT_ID_COMMENT_RE = /<!--\s*ids?\b\s*:?\s*([\s\S]*?)-->/gi;
 const SEGMENT_ID_TOKEN_RE = /\bs\d+b?-\d+-\d+\b/gi;
 const SEGMENT_ID_LINK_RE = /^s(\d+[a-z]?)-(\d+)-\d+$/i;
@@ -103,9 +105,9 @@ const MAX_SEGMENT_PREVIEWS = 128;
 const MARKDOWN_RENDER_COMPONENT_KEY = "__lacanMarkdownRenderComponent";
 const LACAN_LESSON_LIST_VIEW_TYPE = "lacan-lesson-list";
 const LACAN_KNOWLEDGE_LIST_VIEW_TYPE = "lacan-knowledge-list";
-const { DEFAULT_PROJECT_ENDPOINT } = require("./project-sync/validation");
+const { COLLECTIONS, renderCollectionTabs, findPublishedLesson } = require("./library-collections");
 const PROJECT_GRAPH_CARD_QUERY = String.raw`path:/^知识库\/[^\/]+\.md$/`;
-const PROJECT_GRAPH_TRANSLATION_QUERY = String.raw`path:/^texts\/[^\/]+\/translation\/[^\/]+\.md$/`;
+const PROJECT_GRAPH_TRANSLATION_QUERY = String.raw`path:/^(?:(?:texts|supplement)\/[^\/]+|appendices(?:\/bibliography)?)\/translation\/[^\/]+\.md$/`;
 const PROJECT_GRAPH_QUERY = `(${PROJECT_GRAPH_CARD_QUERY} OR ${PROJECT_GRAPH_TRANSLATION_QUERY}) -file:/^(README|index|SUMMARY)(\\.md)?$/`;
 const REASONING_EFFORT_LABELS = {
   low: "Low",
@@ -117,7 +119,8 @@ const REASONING_EFFORT_LABELS = {
 };
 
 const DEFAULT_SETTINGS = {
-  projectEndpointUrl: DEFAULT_PROJECT_ENDPOINT,
+  projectEndpointUrl: COLLECTIONS.lacan.url,
+  freudEndpointUrl: COLLECTIONS.freud.url,
   projectSyncLastResult: null,
   projectLessonSync: {},
   projectKnowledgeFilters: {},
@@ -132,6 +135,7 @@ const DEFAULT_SETTINGS = {
   segmentAiModel: "",
   segmentAiReasoningEffort: "",
   segmentAiPrompt: DEFAULT_INTERPRETATION_PROMPT,
+  segmentAiFreudPrompt: DEFAULT_FREUD_INTERPRETATION_PROMPT,
   segmentAiModelCatalog: [],
   segmentAiModelCatalogUpdatedAt: 0,
   segmentAiSessions: [],
@@ -173,29 +177,8 @@ class ReadingNoteButtonWidget extends WidgetTypeBase {
     const actions = document.createElement("span");
     actions.className = "lacan-segment-actions";
 
-    if (this.plugin.isTranslationLessonPath(this.sourcePath)) {
-      const noteButton = document.createElement("button");
-      noteButton.className = "lacan-segment-note-button";
-      noteButton.type = "button";
-      noteButton.textContent = "记笔记";
-      noteButton.title = `将 ${this.segmentId} 加入章节笔记`;
-      noteButton.setAttribute("aria-label", `将 ${this.segmentId} 加入章节笔记`);
-      // Keep CodeMirror's selection and focus when the pointer presses this widget.
-      for (const eventName of ["pointerdown", "mousedown"]) {
-        noteButton.addEventListener(eventName, (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        });
-      }
-      noteButton.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.plugin.runWithNotice(
-          () => this.plugin.createReadingNoteForSegment(this.sourcePath, this.segmentId),
-          "记笔记失败"
-        );
-      });
-      actions.appendChild(noteButton);
+    if (this.plugin.isStudyTranslation(this.sourcePath)) {
+      actions.appendChild(this.plugin.createReadingNotePreviewControl(this.sourcePath, this.segmentId));
     }
 
     if (this.aiEnabled) {
@@ -236,10 +219,15 @@ module.exports = class LacanTranslationHelper extends Plugin {
       : loadedSettings.githubProxyEnabled === true;
     this.settings.pluginHttpProxyUrl = String(loadedSettings.pluginHttpProxyUrl ?? loadedSettings.githubProxyUrl ?? "").trim();
     for (const key of ["forks", "mode", "repositoryUrl", "repositoryBranch", "upstreamLocalBranch", "githubProxyEnabled", "githubProxyUrl"]) delete this.settings[key];
-    this.settings.projectEndpointUrl = String(this.settings.projectEndpointUrl || DEFAULT_PROJECT_ENDPOINT).trim();
+    for (const { endpoint, url } of Object.values(COLLECTIONS)) {
+      this.settings[endpoint] = String(this.settings[endpoint] || "").trim() || url;
+    }
+    if (!Object.hasOwn(COLLECTIONS, this.settings.activeCollection)) {
+      this.settings.activeCollection = this.app.vault.getName?.() === freud.FREUD_VAULT ? "freud" : "lacan";
+    }
     this.settings.projectLessonSync = this.settings.projectLessonSync && typeof this.settings.projectLessonSync === "object" && !Array.isArray(this.settings.projectLessonSync)
       ? this.settings.projectLessonSync : {};
-    this.projectCatalog = null;
+    this.projectCatalogs = {};
     this.projectCatalogViews = new Set();
     this.projectLessonSyncProgress = new Map();
     this.knowledgeLibrary = new KnowledgeLibrary(this);
@@ -338,7 +326,71 @@ module.exports = class LacanTranslationHelper extends Plugin {
       LACAN_BILINGUAL_VIEW_TYPE,
       (leaf) => new LacanBilingualReadingView(leaf, this)
     );
-    if (this.freudVault) return;
+    this.addSettingTab(new LacanTranslationHelperSettingTab(this.app, this));
+
+    this.registerReadingLinkEvents();
+
+    this.registerMarkdownPostProcessor((element, context) => {
+      this.getKnowledgeLibrary().decorateLinks(element, context.sourcePath || "");
+    });
+
+    for (const eventName of ["create", "modify", "delete", "rename"]) {
+      this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => {
+        if (eventName === "delete" || eventName === "rename") this.segmentPreviewCache.clear();
+        this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath);
+        const active = bilingualPaths(this.app.workspace.getActiveFile?.()?.path);
+        if (active && !active.isLesson && [file?.path, oldPath].some((path) => (
+          path === active.originalPath || path === active.translationPath
+        ))) this.scheduleReadingToolbarRender();
+      }));
+    }
+    this.registerEvent(this.app.workspace.on("editor-change", (_editor, info) =>
+      this.getKnowledgeLibrary().scheduleRefreshForChange(info?.file || this.app.workspace.getActiveFile?.())));
+    if (this.app.metadataCache?.on) this.registerEvent(this.app.metadataCache.on("changed", (file) => this.getKnowledgeLibrary().scheduleRefreshForChange(file)));
+
+    for (const event of ["active-leaf-change", "layout-change", "file-open"]) {
+      this.registerEvent(this.app.workspace.on(event, () => this.scheduleReadingToolbarRender()));
+    }
+
+    this.registerProjectBasesView();
+
+    this.addCommand({
+      id: "open-project-graph",
+      name: "打开知识卡片与翻译关系图",
+      callback: () => this.runWithNotice(
+        () => this.openProjectGraph(),
+        "项目关系图打开失败"
+      ),
+    });
+
+    this.addCommand({
+      id: "sync-configured-github-repositories",
+      name: "更新文库目录（正文按需同步）",
+      callback: () =>
+        this.runWithNotice(
+          () => this.syncConfiguredRepositories({ notify: true }),
+          "文库同步失败"
+        ),
+    });
+
+    this.addCommand({
+      id: "open-project-library",
+      name: "打开文库 Base（文本与知识库）",
+      callback: () => this.runWithNotice(() => this.openProjectLibrary(), "打开文本清单失败"),
+    });
+
+    this.addCommand({
+      id: "show-project-sync-conflicts",
+      name: "查看文库同步与跳过记录",
+      callback: () => this.runWithNotice(() => this.showProjectSyncReport(), "打开同步报告失败"),
+    });
+
+    this.scheduleReadingToolbarRender();
+    this.app.workspace.onLayoutReady(() => {
+      // A source vault stays untouched until its owner opens the library.
+      if (this.freudVault && !this.app.vault.getAbstractFileByPath(PROJECT_BASE_PATH)) return;
+      void this.runWithNotice(() => this.initializeProjectLibrary(), "文库清单初始化失败");
+    });
     this.registerView?.(
       LACAN_INTERPRETATION_VIEW_TYPE,
       (leaf) => new LacanInterpretationView(leaf, this)
@@ -349,29 +401,22 @@ module.exports = class LacanTranslationHelper extends Plugin {
     registerPdfReading(this);
     await this.saveSettings();
 
-    this.addSettingTab(new LacanTranslationHelperSettingTab(this.app, this));
-
     for (const [id, name, mode] of [
       ["lookup-french-selection", "法语取词：查询选区或光标处单词", "dictionary"],
       ["translate-french-selection", "法语取词：翻译选区并解释语法", "translation"],
     ]) {
       this.addCommand({ id, name, callback: () => this.frenchLookupPopup?.lookupCurrentSelection(mode) });
     }
-    this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor) => {
-      if (!this.settings.frenchLookupEnabled || !editor.getSelection()?.trim()) { return; }
+    this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor, view) => {
+      if (!this.settings.frenchLookupEnabled || !editor.getSelection()?.trim()
+          || this.frenchLookupPopup?.allowsEditorLookup?.(view) === false) { return; }
       menu.addItem((item) => item.setTitle("法语词典查词").setIcon("book-open")
         .onClick(() => this.frenchLookupPopup?.lookupCurrentSelection("dictionary")));
       menu.addItem((item) => item.setTitle("翻译选区并解释法语语法").setIcon("languages")
         .onClick(() => this.frenchLookupPopup?.lookupCurrentSelection("translation")));
     }));
 
-    this.registerReadingLinkEvents();
-
     this.registerReadingNoteEditorExtension();
-
-    this.registerMarkdownPostProcessor((element, context) => {
-      this.getKnowledgeLibrary().decorateLinks(element, context.sourcePath || "");
-    });
 
     this.registerMarkdownPostProcessor((element, context) => {
       const path = normalizePath(context.sourcePath || "");
@@ -383,7 +428,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
     this.registerMarkdownPostProcessor((element, context) => {
       const path = normalizePath(context.sourcePath || "");
-      if (!this.isTranslationLessonPath(path) || element.closest?.(".cm-editor, .markdown-source-view")) {
+      if (!this.isStudyTranslation(path) || element.closest?.(".cm-editor, .markdown-source-view")) {
         return;
       }
       this.decorateRenderedReadingNoteLinks(element, path);
@@ -403,40 +448,11 @@ module.exports = class LacanTranslationHelper extends Plugin {
       })
     );
 
-    for (const eventName of ["create", "modify", "delete", "rename"]) {
-      this.registerEvent(this.app.vault.on(eventName, (file, oldPath) => {
-        if (eventName === "delete" || eventName === "rename") this.segmentPreviewCache.clear();
-        this.getKnowledgeLibrary().scheduleRefreshForChange(file, oldPath);
-        const active = bilingualPaths(this.app.workspace.getActiveFile?.()?.path);
-        if (active && !active.isLesson && [file?.path, oldPath].some((path) => (
-          path === active.originalPath || path === active.translationPath
-        ))) this.scheduleReadingToolbarRender();
-      }));
-    }
-    this.registerEvent(this.app.workspace.on("editor-change", (_editor, info) =>
-      this.getKnowledgeLibrary().scheduleRefreshForChange(info?.file || this.app.workspace.getActiveFile?.())));
-    if (this.app.metadataCache?.on) this.registerEvent(this.app.metadataCache.on("changed", (file) => this.getKnowledgeLibrary().scheduleRefreshForChange(file)));
-
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
         this.addFileMenuItems(menu, file);
       })
     );
-
-    for (const event of ["active-leaf-change", "layout-change", "file-open"]) {
-      this.registerEvent(this.app.workspace.on(event, () => this.scheduleReadingToolbarRender()));
-    }
-
-    this.registerProjectBasesView();
-
-    this.addCommand({
-      id: "open-project-graph",
-      name: "打开知识卡片与翻译关系图",
-      callback: () => this.runWithNotice(
-        () => this.openProjectGraph(),
-        "项目关系图打开失败"
-      ),
-    });
 
     this.addCommand({
       id: "create-translation-skeleton-from-active-file",
@@ -468,34 +484,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         ),
     });
 
-    this.addCommand({
-      id: "sync-configured-github-repositories",
-      name: "更新文库目录（正文按需同步）",
-      callback: () =>
-        this.runWithNotice(
-          () => this.syncConfiguredRepositories({ notify: true }),
-          "文库同步失败"
-        ),
-    });
-
-    this.addCommand({
-      id: "open-project-library",
-      name: "打开文库 Base（课文与知识库）",
-      callback: () => this.runWithNotice(() => this.openProjectLibrary(), "打开文本清单失败"),
-    });
-
-    this.addCommand({
-      id: "show-project-sync-conflicts",
-      name: "查看文库同步与跳过记录",
-      callback: () => this.runWithNotice(() => this.showProjectSyncReport(), "打开同步报告失败"),
-    });
-
-    this.scheduleReadingToolbarRender();
     this.refreshSegmentAiEntrances();
-
-    this.app.workspace.onLayoutReady(() => {
-      void this.runWithNotice(() => this.initializeProjectLibrary(), "文库清单初始化失败");
-    });
   }
 
   onunload() {
@@ -555,6 +544,9 @@ module.exports = class LacanTranslationHelper extends Plugin {
       this.segmentAiController = null;
     }
     this.projectSyncController?.abort();
+    for (const view of [...(this.projectCatalogViews || []), ...(this.projectKnowledgeViews || [])]) {
+      view.collectionTabs?.remove?.();
+    }
     this.projectSyncController = null;
     this.projectCatalogViews?.clear();
     this.knowledgeLibrary?.dispose();
@@ -612,7 +604,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       factory: (controller, containerEl) => new KnowledgeBasesView(controller, containerEl, this),
     });
     this.registerBasesView(LACAN_LESSON_LIST_VIEW_TYPE, {
-      name: "Lacan Lesson List",
+      name: "文本清单",
       icon: "list-tree",
       factory: (controller, containerEl) => new LacanLessonListBasesView(controller, containerEl, this),
     });
@@ -643,6 +635,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         resolver: createObsidianContextResolver(this.app),
         promptBuilder: new InterpretationPromptBuilder({
           interpretationPrompt: this.settings.segmentAiPrompt,
+          freudInterpretationPrompt: this.settings.segmentAiFreudPrompt || DEFAULT_FREUD_INTERPRETATION_PROMPT,
         }),
         store: this.segmentAiWorkspaceStore,
         runtime: this.segmentAiRuntime,
@@ -1173,8 +1166,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   inlineTranslationParser(sourcePath) {
     const paths = bilingualPaths(sourcePath);
-    if (paths?.isFreud) throw new Error("弗洛伊德全集双语阅读为只读模式。");
     if (!paths || paths.translationPath !== sourcePath) throw new Error("只能编辑中文译文。");
+    if (paths.isFreud) return freudParser;
     if (paths.isLesson) return undefined;
     if (!(this.app.vault.getAbstractFileByPath(paths.originalPath) instanceof TFile)) {
       throw new Error("找不到对应的法语原文，请重新打开双语阅读。");
@@ -1251,7 +1244,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   bindTranslationBlockEditing(bodyEl, sourcePath, segmentId) {
     const pair = bilingualPaths(sourcePath);
-    if (pair?.isFreud || pair?.translationPath !== sourcePath) return;
+    if (pair?.translationPath !== sourcePath) return;
     bodyEl.addClass("lacan-translation-editable");
     bodyEl.setAttribute("title", "双击编辑整段中文译文、注释和笔记");
     bodyEl.addEventListener("dblclick", (event) => {
@@ -1281,7 +1274,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const sourcePath = normalizePath(context.sourcePath || "");
     if (!this.isSegmentAiLessonPath(sourcePath)
       || element.closest?.(".cm-editor, .markdown-source-view, .lacan-bilingual-content")) return;
-    const editable = this.isTranslationLessonPath(sourcePath) && !element.closest?.(".lacan-segment-preview");
+    const editable = this.isStudyTranslation(sourcePath) && !element.closest?.(".lacan-segment-preview, .lacan-segment-preview-popover");
     if (!editable && !this.settings.segmentAiEnabled) return;
 
     // Early sections can have line numbers but no text while Obsidian redraws.
@@ -1294,7 +1287,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
       if (!current || current.lineStart !== info.lineStart || current.lineEnd !== info.lineEnd) return;
       info = current;
     }
-    if (this.settings.segmentAiEnabled) this.renderSegmentAiPreviewActions(element, sourcePath, info);
+    if (bilingualPaths(sourcePath)?.isFreud) freudStudy.decorateSection(this, element, sourcePath, info, editable);
+    else if (this.settings.segmentAiEnabled) this.renderSegmentAiPreviewActions(element, sourcePath, info);
     if (!editable) return;
     const cleanup = bindTranslationPreview(element, context, {
       sourcePath,
@@ -1426,6 +1420,31 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return inserted;
   }
 
+  createReadingNotePreviewControl(sourcePath, segmentId) {
+    const noteButton = document.createElement("button");
+    noteButton.className = "lacan-segment-note-button";
+    noteButton.type = "button";
+    noteButton.textContent = "记笔记";
+    noteButton.title = `将 ${segmentId} 加入章节笔记`;
+    noteButton.setAttribute("aria-label", `将 ${segmentId} 加入章节笔记`);
+    // Keep CodeMirror's selection and focus when the pointer presses this widget.
+    for (const eventName of ["pointerdown", "mousedown"]) {
+      noteButton.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+    }
+    noteButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.runWithNotice(
+        () => this.createReadingNoteForSegment(sourcePath, segmentId),
+        "记笔记失败"
+      );
+    });
+    return noteButton;
+  }
+
   createSegmentAiPreviewControl(sourcePath, segmentId) {
     const controlEl = document.createElement("div");
     controlEl.className = "lacan-segment-ai-control";
@@ -1438,7 +1457,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   createSegmentAiButton(sourcePath, segmentId, { includeSegmentId = false } = {}) {
     const button = document.createElement("button");
-    const isOriginal = this.isOriginalLessonPath(sourcePath);
+    const isOriginal = this.isOriginalLessonPath(sourcePath) || bilingualPaths(sourcePath)?.originalPath === sourcePath;
     const actionLabel = isOriginal ? "原文解析" : "AI 解读";
     button.className = `lacan-segment-ai-button${
       includeSegmentId ? " has-segment-id" : ""
@@ -1460,7 +1479,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   removeSegmentAiPreviewControls() {
     const rootEl = this.app.workspace?.containerEl || document.body;
-    rootEl.querySelectorAll?.(".lacan-segment-ai-control").forEach(
+    rootEl.querySelectorAll?.(".lacan-segment-ai-control, [data-lct-study]").forEach(
       (element) => element.remove()
     );
   }
@@ -1477,13 +1496,13 @@ module.exports = class LacanTranslationHelper extends Plugin {
   async registerFreudReading() {
     const { vault, workspace } = this.app;
     const index = freud.INDEX_PATH;
-    this.freudVault = vault.getName?.() === freud.FREUD_VAULT
-      || !!vault.getAbstractFileByPath?.("texts/02_GW-II-III_1900-1901")
-      || !!(await vault.adapter?.exists?.(index));
+    // Downloading GW II/III or its backlink index into a mixed vault must
+    // not turn off the seminar tools the next time Obsidian starts.
+    this.freudVault = vault.getName?.() === freud.FREUD_VAULT;
     this.lacanBacklinks = new Map();
     this.registerObsidianProtocolHandler?.(freud.PROTOCOL, ({ id, vault: target }) => {
       if (target && target !== vault.getName()) return;
-      if (!freud.FREUD_ID.test(id) && !freud.LACAN_ID.test(id)) return;
+      if (typeof id !== "string" || !freud.projectVault(id)) return;
       workspace.onLayoutReady(() => void this.runWithNotice(
         () => this.openCrossReference(id), "打开跨库段落失败"
       ));
@@ -1494,59 +1513,79 @@ module.exports = class LacanTranslationHelper extends Plugin {
       if (element.closest?.(".cm-editor, .markdown-source-view")) return;
       const pair = bilingualPaths(context.sourcePath);
       if (pair?.isLesson) freud.decorateSeminarReferences(element);
-      if (pair?.isFreud && !element.closest?.(".lacan-bilingual-content, .lacan-bilingual-language")) {
+      if ((pair?.isFreud || pair?.isLesson) && !element.closest?.(".lacan-bilingual-content, .lacan-bilingual-language")) {
         return freud.decorateFreudPreview(this, element, context);
       }
     });
-    if (!this.freudVault) return;
-
-    // A standalone Freud vault has no Lacan project Base, repository sync or AI settings.
-    const reloadIndex = async () => {
-      const token = this.indexReadToken = {};
-      const entries = await vault.adapter.exists(index)
-        ? freud.readBacklinks(await vault.adapter.read(index)) : new Map();
-      if (this.indexReadToken !== token) return;
-      this.lacanBacklinks = entries;
-    };
-    await this.runWithNotice(reloadIndex, "加载拉康引用索引失败");
-    this.registerReadingLinkEvents();
-    for (const name of ["active-leaf-change", "layout-change", "file-open"]) {
-      this.registerEvent(workspace.on(name, () => this.scheduleReadingToolbarRender()));
-    }
+    await this.runWithNotice(() => this.reloadLacanBacklinks(), "加载拉康引用索引失败");
     for (const name of ["create", "modify", "rename", "delete"]) {
       this.registerEvent(vault.on(name, (file, oldPath) => {
         if (file?.path === index || oldPath === index) {
-          void this.runWithNotice(async () => {
-            await reloadIndex();
-            this.refreshBilingualReadingViews();
-            for (const { view } of workspace.getLeavesOfType("markdown")) {
-              if (bilingualPaths(view.file?.path)?.isFreud) view.previewMode?.rerender?.(true);
-            }
-          }, "更新拉康引用索引失败");
+          void this.runWithNotice(() => this.reloadLacanBacklinks({ refresh: true }), "更新拉康引用索引失败");
         }
-        if (bilingualPaths(file?.path)?.isFreud) this.scheduleReadingToolbarRender();
       }));
     }
-    workspace.onLayoutReady(() => this.scheduleReadingToolbarRender());
   }
 
-  async openCrossReference(id) {
-    if (freud.FREUD_ID.test(id)) return freud.openFreudSegment(this, id);
+  async reloadLacanBacklinks({ refresh = false } = {}) {
+    const { vault, workspace } = this.app;
+    const token = this.indexReadToken = {};
+    const entries = await vault.adapter?.exists?.(freud.INDEX_PATH)
+      ? freud.readBacklinks(await vault.adapter.read(freud.INDEX_PATH)) : new Map();
+    if (this.indexReadToken !== token) return;
+    this.lacanBacklinks = entries;
+    this.freudReferences = freud.indexSeminarReferences(entries);
+    if (!refresh) return;
+    for (const { view } of workspace.getLeavesOfType(LACAN_BILINGUAL_VIEW_TYPE)) {
+      const pair = view?.lessonPaths?.();
+      if (pair?.isFreud || pair?.isLesson) void view.render?.();
+    }
+    for (const { view } of workspace.getLeavesOfType("markdown")) {
+      const pair = bilingualPaths(view?.file?.path);
+      if ((pair?.isFreud || pair?.isLesson) && !this.translationInlineEditor?.isActiveWithin(view.contentEl)) {
+        view.previewMode?.rerender?.(true);
+      }
+    }
+  }
+
+  async missingCrossReference(id, language = "translation", { offerDownload = true } = {}) {
+    const { vault, workspace } = this.app;
+    const name = vault.getName?.();
+    if (name === freud.FREUD_VAULT || name === freud.LACAN_VAULT) {
+      // Preserve the two named source vaults' existing cross-vault workflow.
+      if (name !== freud.projectVault(id)) {
+        const link = (workspace.containerEl?.ownerDocument || document).createElement("a");
+        link.href = freud.segmentUri(id);
+        link.click();
+        return;
+      }
+    } else if (offerDownload && this.offerSegmentDownload) {
+      return this.offerSegmentDownload(id, language);
+    }
+    const collection = freud.FREUD_ID.test(id) ? "弗洛伊德全集" : "拉康研讨班";
+    throw new Error(`未找到 ${id} 对应的文本，请先在「${collection}」中同步。`);
+  }
+
+  async openCrossReference(id, preferredLanguage, options) {
+    if (freud.FREUD_ID.test(id)) return freud.openFreudSegment(this, id, preferredLanguage, options);
     if (!freud.LACAN_ID.test(id)) throw new Error("无效的研讨班段号");
     const file = this.findSegmentLessonFileForIdMatch(id.match(SEGMENT_ID_LINK_RE));
-    if (!file) throw new Error("找不到研讨班课文 " + id);
+    if (!file) return this.missingCrossReference(id, preferredLanguage, options);
     const { workspace, vault } = this.app;
     const active = workspace.activeLeaf;
     const view = active?.view;
     const text = await vault.cachedRead(file);
     if (!this.findSegmentLocation(text, id)) throw new Error("课文中没有对应段落 " + id);
     if (workspace.activeLeaf !== active || active?.view !== view) return;
-    const language = this.isOriginalLessonPath(file.path) ? "original" : "translation";
+    const language = preferredLanguage || (this.isOriginalLessonPath(file.path) ? "original" : "translation");
     return freud.openBilingualSegment(this, file.path, id, language);
   }
 
   async openFreudTranslation(file, line) {
-    await this.app.workspace.getLeaf(false).openFile(file, {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeaf(false);
+    if (this.translationInlineEditor?.isActiveWithin(leaf.view?.contentEl)) leaf = workspace.getLeaf("tab");
+    await leaf.openFile(file, {
       active: true, state: { mode: "preview" }, eState: { scroll: line },
     });
     new Notice("本库缺少这篇原文，已打开对应的中文译文。");
@@ -1554,6 +1593,10 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   renderLacanBacklinks(host, id) {
     return freud.renderBacklinks(host, id, this.lacanBacklinks);
+  }
+
+  renderFreudReferences(host, block) {
+    return freud.renderSeminarReferences(host, block, this.freudReferences, this.projectCatalogs?.freud);
   }
 
   refreshBilingualReadingViews() {
@@ -1669,7 +1712,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       return;
     }
 
-    if (file.path.startsWith("texts/") && file.extension === "md") {
+    if (this.isTextMarkdownPath(file.path)) {
       this.segmentPreviewCache.clear();
     }
 
@@ -1888,8 +1931,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
   buildReadingNoteEditorDecorations(view) {
     const sourcePath = this.editorPathFromCodeMirrorView(view);
     if (
-      !this.isTranslationLessonPath(sourcePath)
-      && !(this.settings.segmentAiEnabled && this.isOriginalLessonPath(sourcePath))
+      !this.isStudyTranslation(sourcePath)
+      && !(this.settings.segmentAiEnabled && this.isSegmentAiLessonPath(sourcePath))
     ) {
       return Decoration.none;
     }
@@ -1907,7 +1950,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         if (!seenLines.has(line.number)) {
           seenLines.add(line.number);
           const match = line.text.match(SEGMENT_ID_ANCHOR_LINE_RE);
-          if (match) {
+          if (match && (Boolean(bilingualPaths(sourcePath)?.isFreud) === freud.FREUD_ID.test(match[1].toLowerCase()))) {
             ranges.push(
               Decoration.widget({
                 widget: new ReadingNoteButtonWidget(this, sourcePath, match[1].toLowerCase()),
@@ -1965,10 +2008,9 @@ module.exports = class LacanTranslationHelper extends Plugin {
   async createReadingNoteForSegmentUnlocked(sourcePath, segmentId, sourceLeaf) {
     const normalizedPath = normalizePath(sourcePath || "");
     const normalizedSegmentId = String(segmentId || "").trim().toLowerCase();
-    if (!this.isTranslationLessonPath(normalizedPath)) {
-      throw new Error("当前文件不是译文课文。");
-    }
-    if (!SEGMENT_ID_LINK_RE.test(normalizedSegmentId)) {
+    if (!this.isStudyTranslation(normalizedPath)) throw new Error("请在中文译文中创建章节笔记。");
+    const gw = bilingualPaths(normalizedPath)?.isFreud;
+    if (!(gw ? freud.FREUD_ID : SEGMENT_ID_LINK_RE).test(normalizedSegmentId)) {
       throw new Error(`不是有效的分段 ID：${segmentId}`);
     }
 
@@ -1977,22 +2019,18 @@ module.exports = class LacanTranslationHelper extends Plugin {
       throw new Error(`找不到译文文件：${normalizedPath}`);
     }
 
-    const notePath = this.readingNotePathForSegment(normalizedPath, normalizedSegmentId);
-    if (!notePath) {
-      throw new Error("无法计算阅读笔记路径。");
-    }
-
-    // Validate the segment before creating any note or changing the translation.
     const translationText = await this.app.vault.read(translationFile);
-    const parser = new SegmentParser();
-    parser.findByRequestedId(parser.parse(translationText, normalizedPath), normalizedSegmentId);
-    const noteFile = await this.createOrUpdateReadingNoteFile(notePath, normalizedSegmentId, normalizedPath);
-    await this.app.vault.process(translationFile, (currentText) =>
-      this.insertReadingNoteLink(currentText, normalizedSegmentId)
-    );
-
+    const parser = gw ? freudParser : new SegmentParser();
+    const block = parser.findByRequestedId(parser.parse(translationText, normalizedPath), normalizedSegmentId);
+    const id = gw ? block.primaryId : normalizedSegmentId;
+    const notePath = this.readingNotePathForSegment(normalizedPath, id);
+    if (!notePath) throw new Error("无法计算阅读笔记路径。");
+    const noteFile = await this.createOrUpdateReadingNoteFile(notePath, id, normalizedPath);
+    await this.app.vault.process(translationFile, (currentText) => gw
+      ? freudStudy.insertNoteLink(currentText, id, this.readingNoteWikiLinkForSegment(id))
+      : this.insertReadingNoteLink(currentText, id));
     await this.openReadingNoteOnLeft(noteFile, sourceLeaf);
-    new Notice(`已打开章节笔记：${this.readingNoteChapterId(normalizedSegmentId)}`);
+    new Notice(`已打开章节笔记：${this.readingNoteChapterId(id)}`);
   }
 
   readingNoteChapterId(segmentId) {
@@ -2002,6 +2040,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   readingNotePathForSegment(sourcePath, segmentId) {
     const normalizedPath = normalizePath(sourcePath || "");
     const normalizedSegmentId = String(segmentId || "").trim().toLowerCase();
+    if (freud.FREUD_ID.test(normalizedSegmentId)) return freudStudy.notePath(normalizedPath, normalizedSegmentId);
     const match = normalizedPath.match(TRANSLATION_PATH_RE);
     if (!match || !SEGMENT_ID_LINK_RE.test(normalizedSegmentId)
       || Number(this.lessonFromPath(normalizedPath)) !== Number(normalizedSegmentId.split("-")[1])
@@ -2111,6 +2150,15 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   async readReadingNoteSnapshot(sourcePath, segmentId) {
+    const paths = bilingualPaths(sourcePath);
+    if (paths?.isFreud) {
+      const vault = this.app.vault;
+      const translation = vault.getAbstractFileByPath(paths.translationPath);
+      const original = vault.getAbstractFileByPath(paths.originalPath);
+      if (!(translation instanceof TFile)) throw new Error("找不到译文文件。");
+      return freudStudy.snapshot(sourcePath, segmentId, await vault.read(translation),
+        original instanceof TFile ? await vault.read(original) : "");
+    }
     const parser = new SegmentParser();
     const readBlocks = async (path) => {
       const file = this.app.vault.getAbstractFileByPath(path);
@@ -2140,7 +2188,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         while (i < lines.length && /^\s*>/.test(lines[i])) quote.push(lines[i++]);
         // Match the site's annotation/commentary convention, keeping Markdown intact.
         const visible = quote.map((value) => value.replace(/^\s*>\s?/, "")).find((value) => value.trim()) || "";
-        const isAnnotation = !quote.some((value) => /<!--\s*笔记\s*-->/.test(value))
+        const isAnnotation = !quote.some((value) => /<!--\s*(?:笔记|建言)\s*-->/.test(value))
           && /^[【\[（(]*\s*注/.test(visible.trim());
         sections[isAnnotation ? "annotations" : "commentary"].push(...quote, "");
       } else {
@@ -2172,7 +2220,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       `<!-- id: ${snapshot.ids[0]} -->`,
       ...(snapshot.ids.length > 1 ? [`<!-- ids: ${snapshot.ids.join(" ")} -->`] : []), "",
       this.translationWikiLinkForSegment(sourcePath, segmentId), "",
-      "### 法语原文", "", snapshot.original, "",
+      "### " + (snapshot.originalLabel || "法语原文"), "", snapshot.original, "",
       "### 中文译文", "", snapshot.translation || "（暂无译文）", "",
       "### 当前段落注释", "", snapshot.annotations || "（无）", "",
       "### 当前段落笔记", "", snapshot.commentary || "（无）", "",
@@ -2197,7 +2245,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const normalizedSegmentId = String(segmentId || "").trim().toLowerCase();
     const normalizedPath = normalizePath(sourcePath || "");
     const label = `「${normalizedSegmentId}」译文`;
-    if (!normalizedPath || !SEGMENT_ID_LINK_RE.test(normalizedSegmentId)) {
+    if (!normalizedPath || !(SEGMENT_ID_LINK_RE.test(normalizedSegmentId) || freud.FREUD_ID.test(normalizedSegmentId))) {
       return `[[${normalizedSegmentId}|${label}]]`;
     }
     return `[[${normalizedPath}#${normalizedSegmentId}|${label}]]`;
@@ -2241,29 +2289,104 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return { file, created: true };
   }
 
+  get projectCollection() {
+    return this.settings?.activeCollection === "freud" ? "freud" : "lacan";
+  }
+
+  get projectCatalog() {
+    return this.projectCatalogs?.[this.projectCollection] || null;
+  }
+
+  set projectCatalog(value) {
+    this.projectCatalogs ||= {};
+    this.projectCatalogs[this.projectCollection] = value;
+  }
+
+  get projectSyncSummary() {
+    return this.settings[COLLECTIONS[this.projectCollection].report];
+  }
+
+  async selectProjectCollection(id) {
+    if (!Object.hasOwn(COLLECTIONS, id)) throw new Error("无法识别所选文库。");
+    if (this.syncInProgress) throw new Error("请等待当前同步完成。");
+    if (id === this.projectCollection && this.projectCatalog) return this.projectCatalog;
+    this.getKnowledgeLibrary().pauseRefresh();
+    this.knowledgeLibrary.statuses = {};
+    this.knowledgeLibrary.failures = {};
+    this.knowledgeSyncProgress?.clear();
+    this.projectCatalogError = null;
+    this.settings.activeCollection = id;
+    return this.runProjectLibraryTask(async (engine, signal) => {
+      await this.saveSettings();
+      await engine.cleanupLegacyBaseCache();
+      return this.loadCollectionCatalog(engine, signal);
+    }, { label: "正在打开" + COLLECTIONS[id].label + "…" });
+  }
+
   async openProjectLibrary() {
     const { file } = await this.ensureProjectBase();
     await this.openFile(file);
+    if (!this.projectCatalog && !this.syncInProgress) await this.selectProjectCollection(this.projectCollection);
   }
 
   async initializeProjectLibrary() {
     const { file, created } = await this.ensureProjectBase();
-    const engine = this.createProjectSyncEngine();
-    await engine.cleanupLegacyBaseCache();
-    this.projectCatalog = await engine.readCachedCatalog();
-    await this.refreshKnowledgeLibrary({ engine });
-    this.refreshProjectCatalogViews();
     await this.reloadProjectBaseViews();
     if (created) await this.openFile(file);
-    if (!this.projectCatalog || this.settings.autoSyncOnStartup || this.projectCatalog.files?.some((file) => !file.sha256)) {
-      try { await this.refreshProjectCatalog(); }
-      catch (error) {
-        this.projectCatalogError = error.message || "无法读取文本清单，请检查网络后重试。";
-        this.refreshProjectCatalogViews();
-        throw error;
+    return this.runProjectLibraryTask(async (engine, signal) => {
+      await engine.cleanupLegacyBaseCache();
+      // Restore the other catalog locally too so links can be resolved offline.
+      const other = this.projectCollection === "freud" ? "lacan" : "freud";
+      if (this.projectCatalogs) {
+        try {
+          const inactive = this.createProjectSyncEngine(undefined, other);
+          await inactive.cleanupLegacyBaseCache();
+          this.projectCatalogs[other] = await inactive.readCachedCatalog();
+        } catch (error) { console.warn("无法预载另一文库的本地目录。", error); }
       }
+      return this.loadCollectionCatalog(engine, signal, { refresh: this.settings.autoSyncOnStartup });
+    }, { label: "正在读取文库目录…" });
+  }
+
+  async loadCollectionCatalog(engine, signal, { refresh = false, notify = false } = {}) {
+    try {
+      if (!this.projectCatalog) {
+        try { this.projectCatalog = await engine.readCachedCatalog(); }
+        catch (error) { console.warn("本地文库目录不可用，尝试重新获取。", error); }
+      }
+      if (refresh || !this.projectCatalog || this.projectCatalog.files?.some((file) => !file.sha256)) {
+        this.projectCatalog = await engine.getCatalog({ signal });
+      }
+      this.projectCatalogError = null;
+      if (refresh && this.app.vault.getAbstractFileByPath(freud.INDEX_PATH)) {
+        await this.updateStudyIndex(signal, this.projectCollection === "freud" ? engine : undefined);
+      }
+      await this.refreshKnowledgeLibrary({ engine, signal });
+      const catalog = this.projectCatalog;
+      if (notify) new Notice(`${COLLECTIONS[this.projectCollection].label}已更新，${catalog.lessonCount} ${this.projectCollection === "freud" ? "篇文本" : "个课次"}、${catalog.knowledgeEntries?.length || 0} 个知识词条。`);
+      return catalog;
+    } catch (error) {
+      this.projectCatalogError = error.message || "无法读取文本清单，请检查网络后重试。";
+      throw error;
     }
-    return this.projectCatalog;
+  }
+
+  async offerSegmentDownload(id, language) {
+    const collection = freud.FREUD_ID.test(id) ? "freud" : "lacan";
+    const dialog = new Obsidian.Modal(this.app);
+    dialog.titleEl.setText("同步并打开所引文本");
+    dialog.contentEl.createEl("p", { text: `本库尚未下载「${COLLECTIONS[collection].label}」中 ${id} 所在的文本。同步后将定位到该段。` });
+    const button = dialog.contentEl.createEl("button", { text: "同步并打开", cls: "mod-cta" });
+    button.addEventListener("click", () => this.runWithNotice(async () => {
+      dialog.close();
+      await this.selectProjectCollection(collection);
+      let lesson = findPublishedLesson(this.projectCatalog, id);
+      if (!lesson) lesson = findPublishedLesson(await this.refreshProjectCatalog(), id);
+      if (!lesson) throw new Error("发布清单中没有对应的文本 " + id);
+      const result = await this.syncProjectLesson(lesson.key);
+      if (!result.skippedFiles?.length) await this.openCrossReference(id, language, { offerDownload: false });
+    }, "打开所引文本失败"));
+    dialog.open();
   }
 
   async reloadProjectBaseViews() {
@@ -2300,11 +2423,26 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   handleKnowledgeInternalLinkClick(event) { return this.getKnowledgeLibrary().handleLinkClick(event); }
 
+  lessonUpdateLabel(key) {
+    const status = this.settings.projectLessonSync?.[key];
+    if (!status?.files || this.activeLessonSync === key) return "";
+    const catalog = this.projectCatalog;
+    if (this.indexedCatalog !== catalog) {
+      this.indexedCatalog = catalog;
+      this.catalogHashes = new Map((catalog?.files || []).map(({ path, sha256 }) => [path, sha256]));
+    }
+    for (const [path, hash] of Object.entries(status.files)) {
+      if (!this.app.vault.getAbstractFileByPath(path)) return "待补齐";
+      if (catalog && this.catalogHashes.get(path) !== hash) return "有更新";
+    }
+    return "";
+  }
+
   getLessonSyncPercent(originalPath) {
     const active = this.projectLessonSyncProgress?.get(originalPath);
-    if (Number.isFinite(active)) return active;
+    if (Number.isFinite(active) && active < 100) return active;
     const status = this.settings.projectLessonSync?.[originalPath];
-    return status?.status !== "skipped" && status?.version ? 100 : 0;
+    return status?.status !== "skipped" && status?.version && !this.lessonUpdateLabel(originalPath) ? 100 : 0;
   }
 
   setLessonSyncPercent(originalPath, percent) {
@@ -2316,68 +2454,119 @@ module.exports = class LacanTranslationHelper extends Plugin {
   async refreshProjectCatalog({ notify = false } = {}) {
     return this.runProjectLibraryTask(async (engine, signal) => {
       await this.ensureProjectBase();
-      this.projectCatalog = await engine.getCatalog({ signal });
-      this.projectCatalogError = null;
-      await this.refreshKnowledgeLibrary({ engine, signal });
-      this.refreshProjectCatalogViews();
-      if (notify) new Notice(`文库目录已更新：${this.projectCatalog.lessonCount} 个课次、${this.projectCatalog.knowledgeEntries?.length || 0} 个知识词条。正文请在 Base 中按需同步。`);
-      return this.projectCatalog;
+      return this.loadCollectionCatalog(engine, signal, { refresh: true, notify });
     }, { label: "正在更新文本清单…" });
   }
 
   async initializeProjectSeminar(slug) {
+    const gw = this.projectCollection === "freud";
     return this.runProjectLibraryTask(async (engine, signal) => {
       const catalog = this.projectCatalog || await engine.getCatalog({ signal });
       this.projectCatalog = catalog;
       const seminar = catalog.seminars.find((entry) => entry.slug === slug);
-      if (!seminar) throw new Error("文本清单中不存在这个研讨班，请先更新清单。");
+      if (!seminar) throw new Error("文本清单中没有这一卷，请先更新清单。");
       const result = await engine.initializeSeminar(slug, { signal });
-      for (const folder of ["original", "translation", "notes", "assets"]) {
-        await this.ensureFolder(`texts/${slug}/${folder}`);
-      }
+      const root = seminar.rootPath || `texts/${slug}`;
+      const folders = gw ? (root.startsWith("supplement/") ? ["translation", "notes"] : ["original", "translation", "notes"])
+        : ["original", "translation", "notes", "assets"];
+      for (const folder of folders) await this.ensureFolder(`${root}/${folder}`);
       this.recordProjectSyncResult(result);
       await this.saveSettings();
       new Notice(result.skippedFiles?.length
         ? `目录已准备好。术语表已有本地修改，已跳过更新。\n${formatSkipNotice(result.skippedFiles)}`
-        : `${seminar.code.toUpperCase()} 已初始化：术语表和目录已准备好，课文请逐课同步。`, 10000);
+        : `${seminar.code.toUpperCase()} 已初始化：术语表和目录已准备好，正文可按需同步。`, 10000);
       return result;
-    }, { label: "正在初始化研讨班…" });
+    }, { label: gw ? "正在初始化分卷…" : "正在初始化研讨班…" });
+  }
+
+  // Called inside the existing library lock. The optional index is always
+  // owned by the Freud engine, even when the reader is on the Lacan tab.
+  async updateStudyIndex(signal, engine) {
+    if (signal?.aborted) return;
+    try {
+      engine ||= this.createProjectSyncEngine(undefined, "freud");
+      if (this.projectCollection === "freud") {
+        const entry = this.projectCatalog?.files?.find(file => file.path === freud.INDEX_PATH);
+        if (!entry || entry.sha256 === (await engine.readSyncState()).files[freud.INDEX_PATH]) return;
+      }
+      const result = await engine.syncFiles([freud.INDEX_PATH], { signal });
+      if (result.skippedFiles?.length) new Notice("互引索引有本地修改，已保留原文件。");
+      else if (result.added || result.updated) await this.reloadLacanBacklinks({ refresh: true });
+    } catch (error) {
+      if (error.name !== "AbortError") new Notice("互引索引暂时无法更新，可在文本清单中重试。" + error.message);
+    }
+  }
+
+  async syncReferenceIndex() {
+    return this.runProjectLibraryTask(async (engine, signal) => {
+      const result = await engine.syncFiles([freud.INDEX_PATH], { signal });
+      this.recordProjectSyncResult(result, "freud");
+      await this.saveSettings();
+      if (result.skippedFiles?.length) new Notice("引用索引有本地修改，已保留原文件。");
+      else {
+        await this.reloadLacanBacklinks({ refresh: true });
+        new Notice(`互引索引已更新，关联 ${this.lacanBacklinks.size} 个弗洛伊德段落。`);
+      }
+      return result;
+    }, { label: "正在更新互引索引…", collection: "freud" });
   }
 
   async syncProjectLesson(originalPath) {
+    if (this.syncInProgress) throw new Error("已有文库同步正在进行，请等待完成或取消后再试。");
+    const gw = this.projectCollection === "freud";
+    const subject = !gw ? "本课原文和译文" : originalPath.startsWith("supplement/") ? "补遗译文" : "本篇原文和译文";
     this.setLessonSyncPercent(originalPath, 0);
     try {
       return await this.runProjectLibraryTask(async (engine, signal) => {
-        const result = await engine.syncLesson(originalPath, { signal });
+        const result = await engine.syncLesson(originalPath, { signal, includeBacklinks: gw, currentCatalog: this.projectCatalog });
+        if (result.catalog) {
+          this.projectCatalog = result.catalog;
+          this.projectCatalogError = null;
+        }
+        if (!gw && !result.skippedFiles?.length && !this.app.vault.getAbstractFileByPath(freud.INDEX_PATH)
+            && engine.endpointUrl === COLLECTIONS.lacan.url && this.settings.freudEndpointUrl === COLLECTIONS.freud.url) {
+          await this.updateStudyIndex(signal);
+        }
+        const index = result.backlinksResult;
+        if (index?.added || index?.updated) {
+          await this.runWithNotice(() => this.reloadLacanBacklinks({ refresh: true }), "更新拉康引用索引失败");
+        }
         const skippedFiles = result.skippedFiles || [];
         this.settings.projectLessonSync ||= {};
+        const selected = new Set(result.scopePaths);
+        const files = result.catalog && Object.fromEntries(result.catalog.files
+          .filter((file) => selected.has(file.path)).map(({ path, sha256 }) => [path, sha256]));
         this.settings.projectLessonSync[originalPath] = skippedFiles.length
           ? { status: "skipped", skippedFiles, checkedAt: Date.now() }
-          : { status: "synced", version: result.version, syncedAt: Date.now() };
+          : { status: "synced", version: result.version, files, syncedAt: Date.now() };
         this.recordProjectSyncResult(result);
         await this.saveSettings();
         this.setLessonSyncPercent(originalPath, skippedFiles.length ? 0 : 100);
-        this.refreshReadingAfterRepositorySync();
-        new Notice(skippedFiles.length ? formatSkipNotice(skippedFiles) : "本课原文和译文已同步。", 12000);
+        if (!skippedFiles.length) this.refreshReadingAfterRepositorySync();
+        new Notice(skippedFiles.length ? formatSkipNotice(skippedFiles) : subject + "已同步。", 12000);
+        if (result.backlinksError) new Notice("正文已保存，引用索引更新失败。" + result.backlinksError, 12000);
+        if (index?.skippedFiles?.length) new Notice("已保留本地修改的拉康引用索引。");
         return result;
-      }, { label: "正在同步本课原文和译文…", originalPath });
+      }, { label: "正在同步" + subject + "…", originalPath });
     } catch (error) {
       this.setLessonSyncPercent(originalPath, 0);
       throw error;
     }
   }
 
-  recordProjectSyncResult(result) {
-    this.settings.projectSyncLastResult = {
+  recordProjectSyncResult(result, collection = this.projectCollection) {
+    const index = result.backlinksResult;
+    const skips = [...(result.skippedFiles || []), ...(index?.skippedFiles || [])];
+    this.settings[COLLECTIONS[collection].report] = {
       version: result.version, checkedAt: Date.now(),
-      added: result.added, updated: result.updated, deleted: result.deleted,
-      merged: result.merged || 0, unchanged: result.unchanged,
-      skippedCount: result.skippedFiles?.length || 0, skippedFiles: result.skippedFiles || [],
+      added: result.added + (index?.added || 0), updated: result.updated + (index?.updated || 0), deleted: result.deleted,
+      merged: result.merged || 0, unchanged: result.unchanged + (index?.unchanged || 0),
+      skippedCount: skips.length, skippedFiles: skips, indexError: result.backlinksError,
       conflictCount: result.conflicts.length, conflictReportPath: result.conflictReportPath,
     };
   }
 
-  async runProjectLibraryTask(action, { label = "正在同步文库…", originalPath, knowledgePath } = {}) {
+  async runProjectLibraryTask(action, { label = "正在同步文库…", originalPath, knowledgePath, collection = this.projectCollection } = {}) {
     if (this.syncInProgress) throw new Error("已有文库同步正在进行，请等待完成或取消后再试。");
     const knowledgeRefreshRevision = this.knowledgeLibrary?.refreshRevision || 0;
     this.knowledgeLibrary?.pauseRefresh();
@@ -2387,8 +2576,8 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const controller = new AbortController();
     this.projectSyncController = controller;
     const progress = new Notice(label, 0);
-    this.refreshProjectCatalogViews();
     try {
+      this.refreshProjectCatalogViews();
       const engine = this.createProjectSyncEngine((event) => {
         const ratio = event.total > 0 ? event.completed / event.total : 0;
         let percent = event.phase === "complete" ? 99
@@ -2406,7 +2595,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
         const bulk = this.knowledgeBulkSync;
         progress.setMessage?.(bulk ? `${label} ${bulk.completed} / ${bulk.total}${bulk.title ? ` · ${bulk.title}` : ""}`
           : `${label}${originalPath || knowledgePath ? ` ${percent}%` : ""}`);
-      });
+      }, collection);
       return await action(engine, controller.signal);
     } finally {
       progress.hide?.();
@@ -2421,24 +2610,22 @@ module.exports = class LacanTranslationHelper extends Plugin {
     }
   }
 
-  createProjectSyncEngine(onProgress) {
+  createProjectSyncEngine(onProgress, collection = this.projectCollection) {
     const { ProjectSyncEngine } = require("./project-sync/engine");
-    const endpointUrl = this.settings.projectEndpointUrl || DEFAULT_PROJECT_ENDPOINT;
-    const stateDir = `${this.app.vault.configDir || ".obsidian"}/plugins/lacan-translation-helper/project-sync`;
-    const key = JSON.stringify([endpointUrl, stateDir]);
-    if (this.projectSyncEngineKey === key && this.projectSyncEngine) {
-      this.projectSyncEngine.onProgress = onProgress;
-      return this.projectSyncEngine;
+    const config = COLLECTIONS[collection];
+    const endpointUrl = this.settings[config.endpoint] || config.url;
+    const root = `${this.app.vault.configDir || ".obsidian"}/plugins/lacan-translation-helper/project-sync`;
+    const stateDir = collection === "freud" ? root + "/freud" : root;
+    this.projectEngines ||= {};
+    let engine = this.projectEngines[collection];
+    if (!engine || engine.endpointUrl !== endpointUrl || engine.stateDir !== stateDir) {
+      engine = this.projectEngines[collection] = new ProjectSyncEngine({
+        endpointUrl, stateDir, collection, storage: this.getProjectSyncStorage(),
+        transport: createProjectTransport(this.getPluginRequest()),
+      });
     }
-    this.projectSyncEngine = new ProjectSyncEngine({
-      endpointUrl,
-      stateDir,
-      storage: this.getProjectSyncStorage(),
-      transport: createProjectTransport(this.getPluginRequest()),
-      onProgress,
-    });
-    this.projectSyncEngineKey = key;
-    return this.projectSyncEngine;
+    engine.onProgress = onProgress;
+    return engine;
   }
 
   getProjectSyncStorage() {
@@ -2472,14 +2659,16 @@ module.exports = class LacanTranslationHelper extends Plugin {
   async showProjectSyncReport() {
     if (this.syncInProgress) throw new Error("请等待文库同步完成后查看报告。");
     const storage = this.getProjectSyncStorage();
-    const summary = this.settings.projectSyncLastResult;
-    const reportPath = summary?.conflictReportPath || `${this.app.vault.configDir || ".obsidian"}/plugins/lacan-translation-helper/project-sync/conflicts.json`;
+    const summary = this.projectSyncSummary;
+    const suffix = this.projectCollection === "freud" ? "/freud" : "";
+    const reportPath = `${this.app.vault.configDir || ".obsidian"}/plugins/lacan-translation-helper/project-sync${suffix}/conflicts.json`;
     const bytes = await storage.read(reportPath);
     if (!bytes && !summary) { new Notice("尚无文库同步记录。"); return; }
     const report = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : { version: summary?.version, conflicts: [] };
     new ProjectSyncReportModal(this.app, Array.isArray(report) ? { version: summary?.version, conflicts: report } : report, {
       skippedFiles: summary?.skippedFiles || [],
       checkedVersion: summary?.version,
+      indexError: summary?.indexError,
     }).open();
   }
 
@@ -2523,7 +2712,9 @@ module.exports = class LacanTranslationHelper extends Plugin {
       this.removeReadingToolbars();
       return;
     }
-    if (!isBilingual && !paths.isLesson) {
+    const translationOnly = paths.isFreud && file.path === paths.translationPath
+      && !this.app.vault.getAbstractFileByPath(paths.originalPath);
+    if (!isBilingual && !paths.isLesson && !translationOnly) {
       // Only inspect the active pair. A late read must not affect a different tab.
       const data = await readBilingualText(this.app.vault, paths).catch(() => null);
       if (request !== this.readingToolbarRequest || activeLeaf !== workspace.activeLeaf
@@ -2545,7 +2736,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       return;
     }
 
-    const toolbarSignature = [isBilingual, normalizePath(file.path)].join(":");
+    const toolbarSignature = [isBilingual, !!translationOnly, normalizePath(file.path)].join(":");
     let toolbarEl = view.containerEl.querySelector(".lacan-compare-toolbar");
     if (!toolbarEl) {
       toolbarEl = document.createElement("div");
@@ -2556,7 +2747,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     toolbarMount.hostEl.insertBefore(toolbarEl, toolbarMount.beforeEl);
 
     if (toolbarEl.dataset.toolbarSignature !== toolbarSignature) {
-      this.renderReadingToolbarContent(toolbarEl, file.path, view.leaf);
+      this.renderReadingToolbarContent(toolbarEl, file.path, view.leaf, translationOnly);
       toolbarEl.dataset.toolbarSignature = toolbarSignature;
     }
   }
@@ -2585,25 +2776,27 @@ module.exports = class LacanTranslationHelper extends Plugin {
     };
   }
 
-  renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf) {
+  renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf, translationOnly = false) {
     toolbarEl.empty();
     const pair = bilingualPaths(sourcePath);
     if (pair) {
+      const addJump = () => {
+        const jump = toolbarEl.createEl("button", { cls: "lacan-compare-button lct-go-to", text: "段号定位" });
+        jump.type = "button";
+        jump.addEventListener("click", () => freud.showSegmentDialog(this, Obsidian));
+      };
+      if (translationOnly) return addJump();
       const bilingualButton = toolbarEl.createEl("button", {
         cls: "lacan-compare-button lacan-bilingual-button",
         text: "双语阅读",
       });
       bilingualButton.type = "button";
+      if (pair.isFreud || pair.isLesson) addJump();
       const isBilingual = sourceLeaf?.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE;
       const original = pair.isFreud ? "原文" : "法语原文";
       bilingualButton.setAttribute("aria-label", isBilingual
         ? (pair.isFreud ? "双语阅读：切换为中文或原文" : "双语阅读：切换为中文或法语")
         : "双语阅读：" + original + "在上，中文翻译在下");
-      if (pair.isFreud || pair.isLesson) {
-        const jump = toolbarEl.createEl("button", { cls: "lacan-compare-button lct-go-to", text: "段号定位" });
-        jump.type = "button";
-        jump.addEventListener("click", () => freud.showSegmentDialog(this, Obsidian));
-      }
       if (isBilingual) bilingualButton.setAttribute("aria-haspopup", "menu");
       bilingualButton.addEventListener("click", () => {
         if (sourceLeaf?.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE) {
@@ -2625,7 +2818,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
   isTextMarkdownPath(path) {
     const normalized = normalizePath(path || "");
-    return normalized.startsWith("texts/") && normalized.endsWith(".md");
+    return normalized.endsWith(".md") && (normalized.startsWith("texts/") || !!bilingualPaths(normalized)?.isFreud);
   }
 
   isReadingNotePath(path) {
@@ -3063,15 +3256,16 @@ module.exports = class LacanTranslationHelper extends Plugin {
       const options = { capture: true, signal: controller.signal };
       doc.addEventListener("click", (event) => {
         const a = event.target?.closest?.("a");
-        const target = freud.freudLinkTarget(a);
         const local = a?.getAttribute?.("data-href") || a?.getAttribute?.("href") || "";
+        const id = freud.protocolSegmentId(local);
+        const target = id ? { id } : freud.freudLinkTarget(a);
         if (target && !(local.startsWith("#") && a.closest?.(".lacan-bilingual-view"))) {
           event.preventDefault();
           event.stopPropagation();
-          void this.runWithNotice(() => freud.openFreudSegment(this, target.id, target.language), "打开分段失败");
+          void this.runWithNotice(() => this.openCrossReference(target.id, target.language), "打开分段失败");
           return;
         }
-        if (!this.freudVault && !this.handleKnowledgeInternalLinkClick(event)) this.handleSegmentInternalLinkClick(event);
+        if (!this.handleKnowledgeInternalLinkClick(event)) this.handleSegmentInternalLinkClick(event);
       }, options);
       for (const type of ["mouseover", "focusin"]) {
         doc.addEventListener(type, (event) => this.handleSegmentLinkPreviewEnter(event), options);
@@ -3439,6 +3633,9 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const explicitFile = this.fileFromSegmentTargetPath(targetPath);
     const file = explicitFile || this.findSegmentLessonFileForIdMatch(match);
     if (!(file instanceof TFile)) {
+      if (freud.LACAN_ID.test(normalizedSegmentId)) {
+        return this.missingCrossReference(normalizedSegmentId, this.isOriginalLessonPath(targetPath) ? "original" : "translation");
+      }
       const seminarCode = `s${match[1]}`.toLowerCase();
       const lessonNumber = Number(match[2]);
       throw new Error(`找不到对应课文：${seminarCode} Leçon ${String(lessonNumber).padStart(2, "0")}`);
@@ -4008,8 +4205,13 @@ module.exports = class LacanTranslationHelper extends Plugin {
     return TRANSLATION_PATH_RE.test(normalizePath(path));
   }
 
+  isStudyTranslation(path) {
+    const pair = bilingualPaths(path);
+    return this.isTranslationLessonPath(path) || Boolean(pair?.isFreud && pair.translationPath === path);
+  }
+
   isSegmentAiLessonPath(path) {
-    return this.isTranslationLessonPath(path) || this.isOriginalLessonPath(path);
+    return this.isTranslationLessonPath(path) || this.isOriginalLessonPath(path) || Boolean(bilingualPaths(path)?.isFreud);
   }
 
   pathsFromOriginal(path) {
@@ -4160,31 +4362,43 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
           });
       });
 
-    new Setting(containerEl)
-      .setName("文库同步地址")
-      .setDesc("获取课文和知识词条目录，在 Base 中按课、按词条同步正文与附件。")
-      .addText((text) => text
-        .setPlaceholder(DEFAULT_PROJECT_ENDPOINT)
-        .setValue(this.plugin.settings.projectEndpointUrl || DEFAULT_PROJECT_ENDPOINT)
-        .onChange(async (value) => {
-          this.plugin.settings.projectEndpointUrl = value.trim() || DEFAULT_PROJECT_ENDPOINT;
-          this.plugin.projectCatalog = null;
-          this.plugin.projectLessonSyncProgress?.clear();
-          this.plugin.knowledgeSyncProgress?.clear();
-          this.plugin.getKnowledgeLibrary().statuses = {};
-          this.plugin.getKnowledgeLibrary().failures = {};
-          this.plugin.settings.projectLessonSync = {};
-          await this.plugin.saveSettings();
-          this.plugin.refreshProjectCatalogViews();
-        }));
+    for (const [id, { endpoint, url, label }] of Object.entries(COLLECTIONS)) {
+      new Setting(containerEl)
+        .setName(label + "同步地址")
+        .setDesc("获取文本和知识词条目录。切换文库时分别保留同步记录。")
+        .addText((text) => text
+          .setPlaceholder(url)
+          .setValue(this.plugin.settings[endpoint] || url)
+          .setDisabled(!!this.plugin.syncInProgress)
+          .onChange(async (value) => {
+            if (this.plugin.syncInProgress) return;
+            this.plugin.settings[endpoint] = value.trim() || url;
+            this.plugin.projectCatalogs[id] = null;
+            for (const path of Object.keys(this.plugin.settings.projectLessonSync)) {
+              if (!!bilingualPaths(path)?.isFreud !== (id === "freud")) continue;
+              this.plugin.projectLessonSyncProgress?.delete(path);
+              delete this.plugin.settings.projectLessonSync[path];
+            }
+            if (id === this.plugin.projectCollection) {
+              const library = this.plugin.getKnowledgeLibrary();
+              library.pauseRefresh();
+              library.statuses = {};
+              library.failures = {};
+              this.plugin.knowledgeSyncProgress?.clear();
+              this.plugin.projectCatalogError = null;
+            }
+            await this.plugin.saveSettings();
+            this.plugin.refreshProjectCatalogViews();
+          }));
+    }
 
     new Setting(containerEl)
       .setName("本地笔记与修改保护")
-      .setDesc("课文或知识卡及引用附件有本地修改时，跳过本课或本词条。需要重新同步时，请先保留修改副本，再删除有改动的本地文件后同步。未保存的编辑同样受保护。");
+      .setDesc("正文、知识卡或引用附件有本地修改时，跳过整篇或整个词条。未保存的编辑同样受保护。" + resyncHelp);
 
     new Setting(containerEl)
       .setName("启动时更新文库目录")
-      .setDesc("仅刷新已发布课次和知识词条目录，不下载正文。首次安装会自动获取目录。")
+      .setDesc("刷新上次选中的文库目录及已下载的互引索引，不下载正文。")
       .addToggle((toggle) => toggle
         .setValue(Boolean(this.plugin.settings.autoSyncOnStartup))
         .onChange(async (value) => {
@@ -4195,7 +4409,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
     let cancelSyncButton;
     new Setting(containerEl)
       .setName("更新文库目录")
-      .setDesc("只更新目录。在 Base 的文本清单中逐课同步原译文，或在知识库中搜索并同步所需词条。")
+      .setDesc("更新当前文库目录和已有互引索引。文本、词条与附件仍按需同步。")
       .addButton((button) => button
         .setButtonText(this.plugin.syncInProgress ? "处理中…" : "更新清单")
         .setCta()
@@ -4218,12 +4432,12 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
           .onClick(() => this.plugin.runWithNotice(() => this.plugin.openProjectLibrary(), "打开文本清单失败"));
       });
 
-    const summary = this.plugin.settings.projectSyncLastResult;
+    const summary = this.plugin.projectSyncSummary;
     new Setting(containerEl)
-      .setName("最近同步与跳过记录")
+      .setName(COLLECTIONS[this.plugin.projectCollection || "lacan"].label + " · 最近同步与跳过记录")
       .setDesc(summary
         ? `最近检查版本 ${summary.version}；新增 ${summary.added}，更新 ${summary.updated}，跳过 ${summary.skippedCount || 0}，保留的旧版冲突记录 ${summary.conflictCount || 0}。最近检查：${new Date(summary.checkedAt).toLocaleString()}`
-        : "尚未同步。已有本地修改的文本会整课跳过；删除文件后可重新下载。")
+        : "尚未同步。已有本地修改的文本会整篇跳过；删除文件后可重新下载。")
       .addButton((button) => button
         .setButtonText("查看同步报告")
         .setDisabled(!summary)
@@ -4447,13 +4661,13 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
       text: "点击译文分段旁的“Ф”运行 AI 解读；点击原文分段旁的同一按钮，直接显示该 ID 的项目译文、完整注释与笔记，并快速生成原文试译。",
     });
     descriptionEl.createEl("p", {
-      text: "译文解读使用下方提示词；原文解析使用专用翻译流程，先查看试译与项目版本，需要词义、双关或语境分析时可继续追问。两种功能分别保存会话。",
+      text: "译文解读按文库使用下方各自的提示词。原文解析先显示试译与项目版本，需要词义、双关或语境分析时可继续追问。两种功能分别保存会话。",
     });
     descriptionEl.createEl("p", {
       text: "本地 Agent 指编排、文件检索和权限控制在本机运行，不等于使用本地模型。发送给模型的上下文和 Agent 读取的材料仍可能离开本机。",
     });
     descriptionEl.createEl("p", {
-      text: "所有 AI 功能保持只读，不创建或修改笔记。译文解读每次回答必须使用内置 Web Search，外部来源只接受法语、德语或英语网页；所选 CLI 未提供网页工具时，回答须明确说明。原文解析只做翻译与直接对话。各 CLI 的工具支持范围见下方说明。",
+      text: "所有 AI 功能保持只读，不创建或修改笔记。译文解读每次回答必须使用内置 Web Search，拉康研讨班采用法语、德语或英语网页，弗洛伊德全集还可采用西班牙语网页。所选 CLI 未提供网页工具时，回答须明确说明。原文解析只做翻译与直接对话。各 CLI 的工具支持范围见下方说明。",
     });
 
     new Setting(containerEl)
@@ -4687,7 +4901,7 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
     globalPromptSetting.settingEl.addClass("lacan-ai-global-prompt-setting");
     globalPromptSetting
       .setName("解读提示词")
-      .setDesc("这是插件唯一的可编辑解读提示词，适用于所有译文分段。只读、安全、本地 Vault 文件范围和外部来源语言限制仍由插件内部固定。")
+      .setDesc("适用于拉康研讨班译文。插件固定只读权限、文库访问范围与外部来源语种。")
       .addTextArea((text) => {
         text
           .setValue(
@@ -4716,6 +4930,27 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
             this.display();
           });
       });
+    const freudPrompt = new Setting(containerEl);
+    freudPrompt.settingEl.addClass("lacan-ai-global-prompt-setting");
+    freudPrompt.setName("弗洛伊德全集解读提示词")
+      .setDesc("适用于弗洛伊德各语种的中译、附录及仅有中译的补遗。")
+      .addTextArea(text => {
+        text.setValue(this.plugin.settings.segmentAiFreudPrompt || DEFAULT_FREUD_INTERPRETATION_PROMPT)
+          .setPlaceholder(DEFAULT_FREUD_INTERPRETATION_PROMPT)
+          .onChange(async value => {
+            this.plugin.settings.segmentAiFreudPrompt = String(value || "");
+            this.plugin.segmentAiController?.promptBuilder?.setFreudInterpretationPrompt?.(value);
+            await this.plugin.saveSettings();
+          });
+        text.inputEl.rows = 12;
+        text.inputEl.addClass("lacan-ai-global-prompt");
+      })
+      .addButton(button => button.setButtonText("恢复默认").onClick(async () => {
+        this.plugin.settings.segmentAiFreudPrompt = DEFAULT_FREUD_INTERPRETATION_PROMPT;
+        this.plugin.segmentAiController?.promptBuilder?.setFreudInterpretationPrompt?.(DEFAULT_FREUD_INTERPRETATION_PROMPT);
+        await this.plugin.saveSettings();
+        this.display();
+      }));
     const diagnostics = this.plugin.getSegmentAiDiagnostics();
     new Setting(containerEl)
       .setName("本地 Agent 诊断")
@@ -4755,6 +4990,7 @@ class LacanLessonListBasesView extends ObsidianBasesView {
     this.catalogContainer = parentEl.closest?.(".view-content");
     this.catalogContainer?.addClass("lacan-catalog-base");
     this.openSeminars = new Set();
+    this.searchByCollection = {};
     this.progressElements = new Map();
     plugin.projectCatalogViews ||= new Set();
     plugin.projectCatalogViews.add(this);
@@ -4763,33 +4999,49 @@ class LacanLessonListBasesView extends ObsidianBasesView {
 
   onunload() {
     this.plugin.projectCatalogViews?.delete(this);
+    this.collectionTabs?.remove?.();
     this.catalogContainer?.removeClass("lacan-catalog-base");
   }
 
   onDataUpdated() {
     this.containerEl.empty();
     this.progressElements.clear();
+    const collection = this.plugin.projectCollection;
+    const gw = collection === "freud";
+    renderCollectionTabs(this);
+    this.searchText = this.searchByCollection[collection] || "";
     const catalog = this.plugin.projectCatalog;
     if (!catalog) {
       this.containerEl.createEl("p", {
         cls: "lacan-bases-catalog-status",
-        text: this.plugin.projectCatalogError || "正在获取完整文本清单，课文将在点击同步后下载。",
+        text: this.plugin.projectCatalogError || (this.plugin.syncInProgress ? "正在获取文本清单…" : "更新清单后即可按需下载正文。"),
       });
-      this.createActionLink(this.containerEl, "更新文本清单", () => this.plugin.refreshProjectCatalog({ notify: true }));
+      if (this.plugin.syncInProgress) this.createActionLink(this.containerEl, "取消同步", () => this.plugin.cancelProjectSync());
+      else this.createActionLink(this.containerEl, "更新文本清单", () => this.plugin.refreshProjectCatalog({ notify: true }), true);
       return;
     }
-    this.containerEl.createEl("p", {
+    const status = this.containerEl.createEl("p", {
       cls: "lacan-bases-catalog-status",
-      text: `${catalog.lessonCount} 个课次 · ${catalog.seminars.length} 个研讨班 · 课文按需同步`,
+      text: gw ? `${catalog.lessonCount} 篇文本 · ${catalog.seminars.length} 卷 · 正文按需同步`
+        : `${catalog.lessonCount} 个课次 · ${catalog.seminars.length} 个研讨班 · 课文按需同步`,
+    });
+    if (this.plugin.syncInProgress) this.createActionLink(status, "取消同步", () => this.plugin.cancelProjectSync());
+    else {
+      this.createActionLink(status, "更新目录", () => this.plugin.refreshProjectCatalog({ notify: true }), true);
+      this.createActionLink(status, "更新互引索引", () => this.plugin.syncReferenceIndex(), true)
+        .setAttribute("title", "从弗洛伊德全集文库同步双向段落引用，不下载正文");
+    }
+    if (this.plugin.projectCatalogError) this.containerEl.createEl("p", {
+      cls: "lacan-bases-catalog-status", text: "正在使用缓存目录。" + this.plugin.projectCatalogError,
     });
     const search = this.containerEl.createEl("input", {
-      cls: "lacan-bases-catalog-search", type: "search", placeholder: "搜索研讨班或课次",
+      cls: "lacan-bases-catalog-search", type: "search", placeholder: gw ? "搜索卷次、篇名或段号" : "搜索研讨班或课次",
       attr: { "aria-label": "搜索完整文本清单" },
     });
     search.value = this.searchText || "";
     this.groupsEl = this.containerEl.createDiv("lacan-bases-catalog-groups");
     search.addEventListener("input", () => {
-      this.searchText = search.value;
+      this.searchText = this.searchByCollection[collection] = search.value;
       this.renderCatalogGroups(catalog);
     });
     this.renderCatalogGroups(catalog);
@@ -4798,9 +5050,16 @@ class LacanLessonListBasesView extends ObsidianBasesView {
   renderCatalogGroups(catalog) {
     this.groupsEl.empty();
     this.progressElements.clear();
-    const query = String(this.searchText || "").trim().toLocaleLowerCase();
+    const query = String(this.searchText || "").normalize("NFC").trim().toLocaleLowerCase();
+    const id = query.replace(/^#\^?/, "");
+    const byId = freud.FREUD_ID.test(id) || freud.LACAN_ID.test(id);
+    const match = byId && findPublishedLesson(catalog, id);
+    const gw = this.plugin.projectCollection === "freud";
+    let visible = 0;
     for (const seminar of catalog.seminars) {
-      const lessons = query ? seminar.lessons.filter((lesson) => `${seminar.title} ${lesson.title} ${lesson.originalPath}`.toLocaleLowerCase().includes(query)) : seminar.lessons;
+      const lessons = !query ? seminar.lessons : seminar.lessons.filter((lesson) => byId ? lesson === match
+        : `${seminar.title} ${seminar.slug} ${lesson.title} ${lesson.originalPath || ""} ${lesson.translationPath}`.toLocaleLowerCase().includes(query));
+      visible += lessons.length;
       if (!lessons.length) continue;
       const details = this.groupsEl.createEl("details", { cls: "lacan-bases-group" });
       const summary = details.createEl("summary", { cls: "lacan-bases-group-summary" });
@@ -4808,7 +5067,7 @@ class LacanLessonListBasesView extends ObsidianBasesView {
         cls: "lacan-bases-group-title",
         text: `${String(seminar.order).padStart(2, "0")} · ${seminar.title}`,
       });
-      this.createActionLink(summary, "初始化研讨班", () => this.plugin.initializeProjectSeminar(seminar.slug), true);
+      this.createActionLink(summary, gw ? "初始化本卷" : "初始化研讨班", () => this.plugin.initializeProjectSeminar(seminar.slug), true);
       summary.createSpan({ cls: "lacan-bases-group-count", text: `${lessons.length}` });
       const listEl = details.createEl("ul", { cls: "lacan-bases-group-list" });
       const renderEntries = () => {
@@ -4817,38 +5076,46 @@ class LacanLessonListBasesView extends ObsidianBasesView {
         details.dataset.entriesRendered = "true";
       };
       details.addEventListener("toggle", () => {
-        if (details.open) { this.openSeminars.add(seminar.slug); renderEntries(); }
-        else this.openSeminars.delete(seminar.slug);
+        if (details.open) renderEntries();
+        if (!query) {
+          if (details.open) this.openSeminars.add(seminar.slug);
+          else this.openSeminars.delete(seminar.slug);
+        }
       });
       if (query || this.openSeminars.has(seminar.slug)) {
         details.open = true;
         renderEntries();
       }
     }
+    if (!visible) this.groupsEl.createEl("p", { cls: "lacan-bases-catalog-status", text: "没有符合条件的文本。" });
   }
 
   renderLesson(listEl, lesson) {
+    const key = lesson.key || lesson.originalPath || lesson.translationPath;
     const item = listEl.createEl("li", { cls: "lacan-bases-entry" });
     const main = item.createDiv("lacan-bases-entry-main");
     main.createSpan({ cls: "lacan-bases-entry-title", text: lesson.title });
-    this.createActionLink(main, "原文", () => this.openDownloadedFile(lesson.originalPath));
+    if (lesson.originalPath) this.createActionLink(main, "原文", () => this.openDownloadedFile(lesson.originalPath));
+    else main.createSpan({ cls: "lacan-bases-sync-status", text: "仅中译" });
     this.createActionLink(main, "译文", () => this.openDownloadedFile(lesson.translationPath));
-    this.createActionLink(main, this.plugin.activeLessonSync === lesson.originalPath ? "同步中…" : "同步",
-      () => this.plugin.syncProjectLesson(lesson.originalPath), true);
+    this.createActionLink(main, this.plugin.activeLessonSync === key ? "同步中…" : "同步",
+      () => this.plugin.syncProjectLesson(key), true);
     const progress = main.createSpan({ cls: "lacan-bases-progress" });
     progress.setAttribute("role", "progressbar");
-    progress.setAttribute("aria-label", `${lesson.title} 原文和译文同步进度`);
+    progress.setAttribute("aria-label", `${lesson.title} 同步进度`);
     progress.setAttribute("aria-valuemin", "0");
     progress.setAttribute("aria-valuemax", "100");
-    this.progressElements.set(lesson.originalPath, progress);
-    this.updateSyncProgress(lesson.originalPath);
-    const syncStatus = this.plugin.settings.projectLessonSync?.[lesson.originalPath];
-    if (syncStatus?.status === "skipped" && this.plugin.activeLessonSync !== lesson.originalPath) main.createSpan({
+    this.progressElements.set(key, progress);
+    this.updateSyncProgress(key);
+    const syncStatus = this.plugin.settings.projectLessonSync?.[key];
+    if (syncStatus?.status === "skipped" && this.plugin.activeLessonSync !== key) main.createSpan({
       cls: "lacan-bases-sync-status is-skipped", text: "已跳过",
       attr: { title: formatSkipNotice(syncStatus.skippedFiles || []) },
     });
+    const update = this.plugin.lessonUpdateLabel(key);
+    if (update) main.createSpan({ cls: "lacan-bases-sync-status", text: update });
     const meta = item.createDiv("lacan-bases-entry-meta");
-    meta.createSpan({ text: `原文：${lesson.originalPath}` });
+    if (lesson.originalPath) meta.createSpan({ text: `原文：${lesson.originalPath}` });
     meta.createSpan({ text: `译文：${lesson.translationPath}` });
   }
 
@@ -4876,7 +5143,7 @@ class LacanLessonListBasesView extends ObsidianBasesView {
 
   async openDownloadedFile(path) {
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) throw new Error("本课尚未下载，请先点击同步，同时获取原文和译文。");
+    if (!(file instanceof TFile)) throw new Error("文本尚未下载，请先点击同步。");
     await this.plugin.openFile(file);
   }
 }

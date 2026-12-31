@@ -2,6 +2,8 @@
 
 插件源码现在于独立仓库 [kotoba-rin/LCTPlugin](https://github.com/kotoba-rin/LCTPlugin) 维护。原来的源码位于翻译仓库中的 `.obsidian/plugins/lacan-translation-helper/`；这一目录仍作为 Obsidian 文库中的安装路径。本仓库的源码开发及构建命令均在仓库根目录运行。
 
+- [拉康与弗洛伊德文库发布和下载协议](content-snapshot-protocol.md)
+- [WordPress 分库接口统计](library-api-statistics.md)
 - [章节阅读笔记](chapter-reading-notes.md)
 - [法语取词、翻译、朗读与欧路生词本](french-lookup.md)
 - [原文解析](original-analysis.md)

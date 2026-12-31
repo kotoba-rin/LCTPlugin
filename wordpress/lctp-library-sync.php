@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: LCTP Library Sync
- * Description: Read-only release metadata for the Lacan Translation Helper.
- * Version: 1.0.0
+ * Description: Read-only Lacan and Freud release metadata for the Lacan Translation Helper.
+ * Version: 1.1.0
  * License: MIT
  */
 
@@ -90,7 +90,16 @@ function lctp_library_sync_etag_matches($header, $etag) {
 }
 
 function lctp_library_sync_response($request) {
-    $metadata = lctp_library_sync_read_release(ABSPATH . 'lctp-library', home_url('/lctp-library/releases/'));
+    return lctp_library_release_response($request, 'lctp-library');
+}
+
+function lctp_freud_sync_response($request) {
+    return lctp_library_release_response($request, 'fctp-library');
+}
+
+// Only the two registered callbacks select roots. Never accept a path from a request.
+function lctp_library_release_response($request, $directory) {
+    $metadata = lctp_library_sync_read_release(ABSPATH . $directory, home_url('/' . $directory . '/releases/'));
     if (is_wp_error($metadata)) {
         return new WP_REST_Response(array('code' => $metadata->get_error_code(), 'message' => $metadata->get_error_message(), 'data' => array('status' => 503)), 503, array('Cache-Control' => 'no-store'));
     }
@@ -106,6 +115,11 @@ add_action('rest_api_init', function () {
     register_rest_route('lctp/v1', '/project', array(
         'methods' => 'GET',
         'callback' => 'lctp_library_sync_response',
+        'permission_callback' => '__return_true',
+    ));
+    register_rest_route('lctp/v1', '/freud', array(
+        'methods' => 'GET',
+        'callback' => 'lctp_freud_sync_response',
         'permission_callback' => '__return_true',
     ));
 });

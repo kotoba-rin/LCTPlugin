@@ -546,17 +546,21 @@ class LacanBilingualReadingView extends FileView {
     laneEl.dataset.language = language;
     const headerEl = laneEl.createDiv({ cls: "lacan-bilingual-language-header" });
     headerEl.createSpan({ cls: "lacan-bilingual-language-label", text: label });
-    if (rendered.freudLanes && block.primaryId) {
+    const canAnnotate = block.primaryId && (rendered.isLesson || rendered.freudLanes);
+    if (rendered.freudLanes && block.primaryId && !this.plugin.settings.segmentAiEnabled) {
       headerEl.createSpan({ cls: "lct-freud-id", text: block.primaryId });
     }
     if (rendered.freudLanes && block.noteHead && block.noteAnchor) {
       headerEl.createEl("a", { text: "返回正文", attr: { href: `#${block.noteAnchor}` } });
     }
-    if (!rendered.freudLanes && this.plugin.settings.segmentAiEnabled && rendered.isLesson) {
+    if (canAnnotate && this.plugin.settings.segmentAiEnabled) {
       headerEl.appendChild(this.plugin.createSegmentAiPreviewControl(sourcePath, block.primaryId));
     }
+    if (canAnnotate && !isOriginal && this.plugin.createReadingNotePreviewControl) {
+      headerEl.appendChild(this.plugin.createReadingNotePreviewControl(sourcePath, block.primaryId));
+    }
     const bodyEl = laneEl.createDiv({ cls: "lacan-bilingual-content markdown-rendered" });
-    if (!rendered.freudLanes && !isOriginal && block.primaryId) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
+    if (!isOriginal && block.primaryId) this.plugin.bindTranslationBlockEditing?.(bodyEl, sourcePath, block.primaryId);
     const markdown = blockReadingMarkdown(block, fileText, `${code}-${block.primaryId || "document"}`, definitions);
     if (!markdown) {
       bodyEl.createDiv({ cls: "lacan-bilingual-empty", text: !isOriginal && /<!--\s*untranslated\s*-->/i.test(block.markdown) ? "[该段尚未翻译]" : "[该段暂无正文]" });
@@ -570,6 +574,8 @@ class LacanBilingualReadingView extends FileView {
     }
     if (rendered.freudLanes && !isOriginal && block.primaryId) {
       this.plugin.renderLacanBacklinks?.(laneEl, block.primaryId);
+    } else if (rendered.isLesson && !isOriginal && block.primaryId) {
+      this.plugin.renderFreudReferences?.(laneEl, block);
     }
     // Both files can repeat the same empty HTML anchors. Keep one target per pair.
     if (!isOriginal && !rendered.isLesson) {

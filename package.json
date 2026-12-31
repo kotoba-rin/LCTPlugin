@@ -1,8 +1,8 @@
 {
   "name": "lacan-translation-helper",
-  "version": "0.2.13",
+  "version": "0.2.15",
   "private": true,
-  "description": "Desktop Obsidian tools for reading and editing the Lacan Chinese Translation Project.",
+  "description": "Desktop Obsidian tools for downloading and reading the Lacan and Freud Chinese Translation Projects.",
   "license": "MIT",
   "repository": {
     "type": "git",

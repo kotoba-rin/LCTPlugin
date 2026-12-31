@@ -2,12 +2,13 @@ const assert = require("assert");
 const Module = require("module");
 const { PROJECT_BASE_PATH, PROJECT_BASE_CONTENT } = require("../src/project-library-base");
 const { formatSkipNotice } = require("../src/project-sync-status");
+const { buildCatalog } = require("../src/project-sync/catalog");
 
 class TFile { constructor(path) { this.path = path; } }
 class Element {
   constructor(tag = "div", options = {}) {
     this.tag = tag; this.className = options.cls || ""; this.textContent = options.text || "";
-    this.children = []; this.attributes = {}; this.dataset = {}; this.events = new Map();
+    this.children = []; this.attributes = { ...options.attr }; this.dataset = {}; this.events = new Map();
   }
   createEl(tag, options) { const child = new Element(tag, options); this.children.push(child); return child; }
   createDiv(cls) { return this.createEl("div", { cls }); }
@@ -15,15 +16,20 @@ class Element {
   empty() { this.children = []; }
   setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(name, callback) { this.events.set(name, callback); }
+  click() {
+    this.pendingClick = this.events.get("click")({ preventDefault() {}, stopPropagation() {} });
+    return this.pendingClick;
+  }
   addClass(name) { this.className += ` ${name}`; }
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
 }
+const notices = [];
 const originalLoad = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (request === "obsidian") return {
     Plugin: class {}, PluginSettingTab: class {}, BasesView: class {}, Component: class {},
     ItemView: class {}, FileView: class {}, MarkdownView: class {}, Setting: class {}, TFile,
-    Notice: class { setMessage() {} hide() {} }, normalizePath: (path) => path,
+    Notice: class { constructor(message) { notices.push(message); } setMessage() {} hide() {} }, normalizePath: (path) => path,
   };
   if (request === "@codemirror/view") return { WidgetType: class {} };
   return originalLoad(request, parent, isMain);
@@ -71,7 +77,226 @@ function setup() {
   return { plugin, engine, files, writes, calls };
 }
 
+async function collectionTabs() {
+  const { plugin, engine, calls, files } = setup();
+  const volume = "texts/01_GW-I_1892-1899";
+  const supplement = "supplement/19_GW-Nachtragsband_1885-1938";
+  const hysteria = volume + "/translation/05-Studien-über-Hysterie-1895.md";
+  const onlyChinese = supplement + "/translation/07-Hysterie-1888.md";
+  const preface = "appendices/translation/GW-01-Vorwort-der-Herausgeber.md";
+  const bibliography = "appendices/bibliography/translation/GW-01-Bibliographische-Anmerkung.md";
+  const titles = { [hysteria]: "癔症研究", [preface]: "编者序", [bibliography]: "书目说明", [onlyChinese]: "癔症" };
+  const original = path => path.replace("/translation/", path.startsWith("appendices/") ? "/" : "/original/");
+  const card = { path: "知识库/释梦.md", title: "释梦", tags: ["GW/II", "作品/释梦"], excerpt: "梦的工作" };
+  const paths = [...Object.keys(titles), ...[preface, bibliography, hysteria].map(original),
+    volume + "/glossary.md", supplement + "/glossary.md", card.path];
+  const gw = buildCatalog({ collection: "freud", freud_titles: titles, knowledge_entries: [card],
+    files: paths.map(path => ({ path, size: 10, sha256: "1".repeat(64) })) }, { version: "gw-1" });
+  plugin.settings.activeCollection = "lacan";
+  plugin.settings.projectSyncLastResult = { version: "old-lacan" };
+  plugin.projectCatalog = { ...catalog, knowledgeEntries: [
+    { path: "知识库/能指.md", title: "能指", tags: ["研讨班I"] },
+  ] };
+  const descriptors = {};
+  plugin.registerBasesView = (id, options) => { descriptors[id] = options; };
+  plugin.registerProjectBasesView();
+  const text = new Element(), knowledge = new Element();
+  const view = descriptors["lacan-lesson-list"].factory({}, text);
+  const cards = descriptors["lacan-knowledge-list"].factory({}, knowledge);
+  const tabs = parent => parent.descendants().filter(node => node.attributes.role === "tab");
+  const labels = (parent, cls) => parent.descendants().filter(node => node.className === cls).map(node => node.textContent);
+  const link = label => text.descendants().find(node => node.tag === "a" && node.textContent === label);
+  const searchBox = () => text.descendants().find(node => node.tag === "input");
+  const search = query => {
+    const input = searchBox();
+    input.value = query;
+    input.events.get("input")();
+    return labels(text, "lacan-bases-entry-title");
+  };
+  const assertTabs = collection => {
+    assert.strictEqual(plugin.projectCollection, collection);
+    for (const parent of [text, knowledge]) {
+      const buttons = tabs(parent);
+      assert.deepStrictEqual(buttons.map(node => node.textContent), ["拉康研讨班", "弗洛伊德全集"]);
+      assert.deepStrictEqual(buttons.map(node => node.attributes["aria-selected"]),
+        collection === "freud" ? ["false", "true"] : ["true", "false"]);
+      assert.deepStrictEqual(buttons.map(node => node.tabIndex), collection === "freud" ? [-1, 0] : [0, -1]);
+      assert.ok(buttons.every(node => !node.disabled));
+    }
+  };
+
+  const unavailable = new Error("分卷目录暂时不可用");
+  let offline = true, downloads = 0, skip = false;
+  plugin.runWithNotice = async action => {
+    try { return await action(); }
+    catch (error) { if (error !== unavailable) throw error; }
+  };
+  const gwEngine = {
+    ...engine,
+    getCatalog: async () => { if (offline) throw unavailable; return gw; },
+    syncLesson: async (key, options) => {
+      downloads++;
+      assert.ok(options.includeBacklinks);
+      assert.strictEqual(options.currentCatalog, plugin.projectCatalog);
+      assert.ok(tabs(text).every(node => node.disabled) && tabs(knowledge).every(node => node.disabled));
+      assert.strictEqual(link("同步中…").attributes["aria-disabled"], "true");
+      gwEngine.onProgress({ phase: "downloading", completed: 1, total: 2 });
+      assert.strictEqual(view.progressElements.get(key).attributes["aria-valuenow"], "35");
+      const row = gw.seminars.flatMap(group => group.lessons).find(item => item.key === key);
+      const scopePaths = [row.originalPath, row.translationPath].filter(Boolean);
+      if (!skip) for (const path of scopePaths) files.set(path, new TFile(path));
+      return { ...result, catalog: gw, version: gw.version, scopePaths,
+        skippedFiles: skip ? [{ path: key, reason: "local_modified" }] : [] };
+    },
+  };
+  plugin.createProjectSyncEngine = (progress, collection = plugin.projectCollection) => {
+    const selected = collection === "freud" ? gwEngine : engine;
+    selected.onProgress = progress;
+    return selected;
+  };
+  assertTabs("lacan");
+  assert.deepStrictEqual(search("Leçon 02"), ["s99-2 · Leçon 02"]);
+  await tabs(text)[1].click();
+  assertTabs("freud");
+  assert.ok(text.descendants().some(node => node.textContent === unavailable.message));
+  assert.ok(link("更新文本清单"));
+  assert.ok(!searchBox(), "a failed request must not show the other collection's catalog");
+  await tabs(knowledge)[0].click();
+  assertTabs("lacan");
+  assert.strictEqual(searchBox().value, "Leçon 02");
+  assert.deepStrictEqual(labels(knowledge, "lacan-knowledge-title"), ["能指"]);
+
+  offline = false;
+  const [lacanTab, freudTab] = tabs(text);
+  lacanTab.events.get("keydown")({ key: "ArrowRight", preventDefault() {} });
+  await freudTab.pendingClick;
+  assertTabs("freud");
+  assert.strictEqual(searchBox().value, "");
+  assert.ok(text.descendants().some(node => node.textContent.includes("4 篇文本 · 2 卷")));
+  assert.deepStrictEqual(labels(knowledge, "lacan-knowledge-title"), ["释梦"]);
+  assert.ok(knowledge.descendants().some(node => node.attributes["aria-label"] === "关联卷次"));
+  cards.changeFilter("seminar", "GW/II");
+  assert.deepStrictEqual(search("GW I"), ["序 · 编者序", "05 · 癔症研究", "附 · 书目说明"]);
+  assert.deepStrictEqual(search("癔症研究"), ["05 · 癔症研究"]);
+  assert.deepStrictEqual(search("freud-01-05-0001"), ["05 · 癔症研究"]);
+  await link("初始化本卷").click();
+  assert.deepStrictEqual(calls.filter(([action]) => action === "folder").map(([, path]) => path),
+    [volume + "/original", volume + "/translation", volume + "/notes"]);
+  assert.deepStrictEqual(search("#^freud-nb-07-0001"), ["07 · 癔症"]);
+  await link("初始化本卷").click();
+  assert.strictEqual(downloads, 0, "initialization must not download articles");
+  assert.deepStrictEqual(calls.filter(([action]) => action === "folder").slice(3), [["folder", supplement + "/translation"], ["folder", supplement + "/notes"]]);
+  assert.ok(!link("原文") && link("译文"));
+  assert.ok(text.descendants().some(node => node.textContent === "仅中译"));
+  plugin.projectCatalogError = "上次目录更新失败";
+  await link("同步").click();
+  assert.strictEqual(plugin.projectCatalogError, null);
+  assert.strictEqual(view.progressElements.get(onlyChinese).textContent, "100%");
+  assert.deepStrictEqual(Object.keys(plugin.settings.projectLessonSync[onlyChinese].files), [onlyChinese]);
+  await link("译文").click();
+  assert.deepStrictEqual(calls.at(-1), ["open", onlyChinese]);
+  assert.strictEqual(plugin.settings.freudSyncLastResult.version, "gw-1");
+  assert.strictEqual(plugin.settings.projectSyncLastResult.version, "old-lacan");
+  for (const [id, path] of [["gw-ed-01-0001", preface], ["gw-bib-01-0001", bibliography]]) {
+    assert.strictEqual(search(id).length, 1);
+    await link("同步").click();
+    assert.strictEqual(view.progressElements.get(original(path)).textContent, "100%");
+    await link("原文").click();
+    await link("译文").click();
+    assert.deepStrictEqual(calls.slice(-2), [["open", original(path)], ["open", path]]);
+  }
+  search("补遗");
+  files.delete(onlyChinese);
+  view.onDataUpdated();
+  assert.strictEqual(view.progressElements.get(onlyChinese).textContent, "0%");
+  assert.ok(text.descendants().some(node => node.textContent === "待补齐"));
+  await link("同步").click();
+  plugin.projectCatalog = { ...gw, files: gw.files.map(file =>
+    file.path === onlyChinese ? { ...file, sha256: "2".repeat(64) } : file) };
+  view.onDataUpdated();
+  assert.ok(text.descendants().some(node => node.textContent === "有更新"));
+  skip = true;
+  notices.length = 0;
+  await link("同步").click();
+  assert.match(notices.at(-1), /当前文本已被修改，已跳过同步/);
+  assert.ok(notices.at(-1).includes(onlyChinese));
+  assert.ok(!notices.some(message => message.includes("已同步")));
+  assert.ok(text.descendants().some(node => node.textContent === "已跳过"));
+  assert.strictEqual(view.progressElements.get(onlyChinese).textContent, "0%");
+  await tabs(text)[0].click();
+  assertTabs("lacan");
+  assert.strictEqual(searchBox().value, "Leçon 02");
+  assert.strictEqual(cards.filters.seminar, "");
+  assert.deepStrictEqual(labels(knowledge, "lacan-knowledge-title"), ["能指"]);
+  assert.ok(!text.descendants().some(node => node.textContent === "已跳过"));
+  await tabs(knowledge)[1].click();
+  assertTabs("freud");
+  assert.strictEqual(searchBox().value, "补遗");
+  assert.strictEqual(cards.filters.seminar, "GW/II");
+  assert.ok(text.descendants().some(node => node.textContent === "已跳过"));
+  cards.onunload();
+  view.onunload();
+  plugin.knowledgeLibrary.dispose();
+}
+
+async function automaticStudyIndex() {
+  const { INDEX_PATH } = require("../src/freud-reading");
+  const { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT } = require("../src/project-sync");
+  const { plugin, files, engine, calls } = setup();
+  engine.endpointUrl = DEFAULT_PROJECT_ENDPOINT;
+  plugin.settings.freudEndpointUrl = DEFAULT_FREUD_ENDPOINT;
+  let syncs = 0, reloads = 0;
+  const gw = {
+    ...engine, endpointUrl: DEFAULT_FREUD_ENDPOINT,
+    getCatalog: async () => ({ ...catalog, files: [{ path: INDEX_PATH, sha256: "current" }] }),
+    readSyncState: async () => ({ files: { [INDEX_PATH]: "current" } }),
+    syncFiles: async (paths, { signal }) => {
+      assert.deepStrictEqual(paths, [INDEX_PATH]);
+      assert.equal(signal.aborted, false);
+      syncs++;
+      files.set(INDEX_PATH, new TFile(INDEX_PATH));
+      return { added: 1 };
+    },
+  };
+  plugin.createProjectSyncEngine = (_, collection) => collection === "freud" ? gw : engine;
+  plugin.reloadLacanBacklinks = async ({ refresh }) => { assert.ok(refresh); reloads++; };
+  await plugin.refreshProjectCatalog();
+  assert.equal(syncs, 0, "no automatic file downloads into an empty library on catalog refresh");
+  await plugin.syncProjectLesson(first);
+  await plugin.syncProjectLesson(first);
+  assert.deepStrictEqual([syncs, reloads], [1, 1], "bootstrap the shared GW index on first official seminar sync");
+  await plugin.refreshProjectCatalog();
+  assert.deepStrictEqual([syncs, reloads], [2, 2], "an explicit seminar refresh also checks the existing index");
+  plugin.settings.activeCollection = "freud";
+  await plugin.refreshProjectCatalog();
+  assert.equal(syncs, 2, "a matching catalog hash needs no extra HTTP request");
+  gw.readSyncState = async () => ({ files: { [INDEX_PATH]: "older" } });
+  await plugin.refreshProjectCatalog();
+  assert.deepStrictEqual([syncs, reloads], [3, 3]);
+  gw.syncFiles = async () => ({ skippedFiles: [{ path: INDEX_PATH, reason: "local_modified" }] });
+  await plugin.refreshProjectCatalog();
+  assert.equal(reloads, 3);
+  assert.ok(notices.at(-1).includes("已保留原文件"));
+  plugin.settings.activeCollection = "lacan";
+  files.delete(INDEX_PATH);
+  let failedAttempts = 0;
+  gw.syncFiles = async () => { failedAttempts++; throw new Error("offline"); };
+  await plugin.syncProjectLesson(first);
+  assert.equal(failedAttempts, 1);
+  assert.ok(notices.some(message => message.includes("互引索引暂时无法更新")));
+  assert.equal(plugin.settings.projectLessonSync[first].status, "synced");
+  assert.deepStrictEqual(calls.at(-1), ["refresh-reading"]);
+  engine.endpointUrl = "https://example.org/lacan";
+  await plugin.syncProjectLesson(first);
+  engine.endpointUrl = DEFAULT_PROJECT_ENDPOINT;
+  engine.syncLesson = async () => ({ ...result, skippedFiles: [{ path: first, reason: "local_modified" }] });
+  await plugin.syncProjectLesson(first);
+  assert.equal(failedAttempts, 1, "a private endpoint or skipped lesson must not trigger the second service");
+}
+
 async function run() {
+  await automaticStudyIndex();
+  await collectionTabs();
   const { plugin, engine, files, writes, calls } = setup();
   await plugin.initializeProjectLibrary();
   assert.strictEqual(calls.filter(([name]) => name === "cleanup-cache").length, 1, "startup migrates legacy text caches before reading the library");
@@ -140,8 +365,16 @@ async function run() {
     { path: translated, reason: "local_modified" },
     { path: first, reason: "paired_file_modified", triggerPath: translated },
   ];
-  engine.syncLesson = async () => ({ ...result, added: 0, skippedFiles, conflicts: [oldConflict] });
-  await plugin.syncProjectLesson(first);
+  engine.syncLesson = async (key, options) => {
+    assert.strictEqual(key, first);
+    assert.strictEqual(options.currentCatalog, plugin.projectCatalog);
+    return { ...result, added: 0, skippedFiles, conflicts: [oldConflict] };
+  };
+  const readingRefreshes = () => calls.filter(([action]) => action === "refresh-reading").length;
+  const beforeSkip = readingRefreshes();
+  notices.length = 0;
+  await parent.descendants().find(node => node.tag === "a" && node.textContent === "同步").click();
+  assert.strictEqual(readingRefreshes(), beforeSkip, "skipping must not rerender the reader during editing");
   assert.strictEqual(plugin.getLessonSyncPercent(first), 0, "skipped must not be reported as successfully synced");
   assert.strictEqual(plugin.settings.projectLessonSync[first].status, "skipped");
   assert.strictEqual(plugin.settings.projectLessonSync[first].version, undefined, "a previous successful version cannot survive on a skipped row");
@@ -151,6 +384,10 @@ async function run() {
   plugin.projectLessonSyncProgress.delete(first);
   assert.strictEqual(plugin.getLessonSyncPercent(first), 0, "reloading must not restore the old 100% after a skip");
   const message = formatSkipNotice(skippedFiles);
+  assert.strictEqual(notices.at(-1), message);
+  assert.match(message, /当前文本已被修改，已跳过同步/);
+  assert.match(message, /备份.*删除.*再.*「同步」/);
+  assert.strictEqual(parent.descendants().find(node => node.textContent === "已跳过").attributes.title, message);
   assert.ok(message.includes(translated));
   assert.ok(!message.includes(first), "the notice must identify the edited translation, not tell the user to delete its unchanged partner");
   assert.ok(!message.includes("冲突"));
@@ -181,6 +418,6 @@ async function run() {
   await reload.plugin.reloadProjectBaseViews();
   await reload.plugin.reloadProjectBaseViews();
   assert.deepStrictEqual(states, [{ type: "empty" }, savedState], "hot reload replaces a stale custom view once, preserving the leaf's saved state");
-  console.log("Project Base initialization, remote inventory, seminar setup and paired sync UI tests passed");
+  console.log("Project Base initialization, collection tabs, knowledge filters and download state tests passed");
 }
 run().catch((error) => { console.error(error); process.exitCode = 1; });

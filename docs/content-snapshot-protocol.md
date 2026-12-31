@@ -2,7 +2,43 @@
 
 文库同步使用 HTTPS 版本清单和文件 SHA-256，不依赖读者电脑上的 Git，也不区分 Reader 与 Editer。Git 仅用于维护者在发布前选择一个确定的已提交内容版本。
 
-## 从 GitHub reading 分支更新
+| 文库 | 公开 GET 路径 | 站点发布目录 | 插件内的同步目录 |
+| --- | --- | --- | --- |
+| 拉康研讨班 | `/wp-json/lctp/v1/project` | `/lctp-library/` | `project-sync/` |
+| 弗洛伊德全集 | `/wp-json/lctp/v1/freud` | `/fctp-library/` | `project-sync/freud/` |
+
+两个入口由 `wordpress/lctp-library-sync.php` 注册。各文库拥有独立的版本指针、不可变发布目录、目录缓存、同步基线和恢复日志。客户端按选中的文库验证目录类型和允许的文件路径。两套阅读文件可以共存于同一 Obsidian 库，路径相同的本地差异文件受同步保护。
+
+## 弗洛伊德全集的 Jenkins 发布
+
+弗洛伊德项目的 Jenkins 任务使用与网站相同的已检出提交。在网站发布验证成功后，运行已部署且校验过 SHA-256 的发布脚本。更新脚本时一并更新 Jenkins 中的校验值。发布脚本与 `build-project-snapshot.py` 放在同一受信目录，任务须串行执行。示例命令如下。
+
+```bash
+python3 scripts/publish-freud-library.py \
+  --source-root /path/to/Freud-Chinese-Translation-Project \
+  --output-dir /path/to/site/fctp-library \
+  --revision "$SOURCE_SHA" \
+  --lacan-root /path/to/Lacan-Chinese-Translation-Project \
+  --lacan-revision "$LACAN_SHA" \
+  --index-tools /path/to/trusted/index-tools \
+  --site https://kotoba-rin.com
+```
+
+`SOURCE_SHA` 和 `LACAN_SHA` 分别是弗洛伊德与拉康源码的完整提交哈希。弗洛伊德任务从已上线拉康文库的 `source_revision` 找到 `reading` 提交，读取其中的 `.reading-source.json`，核对分支和祖先关系后取其中的 `main` 源提交。这里需要带有参读信息的源码。
+
+两条 Jenkins 流水线都调用 `build-project-snapshot.py --collection freud --index-only`，传入以上两个项目路径、提交、受信脚本目录和独立的 `--output-dir`。脚本从 Git 对象提取材料，在临时目录中用校验过的 `check_freud_links.py`、`build_from_texts.py`、`lacan.py` 生成并检查 `scripts/freud_works.json` 和 `references/lacan.json`。Jenkins 将两个文件及包含来源、数量与校验值的 `index-report.json` 归档。验证和 mdBook 构建临时使用新索引，任务不向源码分支写回生成文件。
+
+拉康发布成功后异步触发弗洛伊德任务，避免占用同一执行器相互等待。弗洛伊德单独发布也执行上述检查。核对上线状态时需查看两条任务的结果及 WordPress 当前清单。清单的 `source_revision` 与 `lacan_revision` 记录索引所依据的两份源码，即使仅拉康引用发生变化也可生成新的弗洛伊德快照。
+
+发布脚本在临时目录生成 `--collection freud` 快照。固定版本就绪后，先通过 HTTPS 校验清单、整包和各类样本文件，再原子切换 `latest.json`。若 WordPress 接口返回的版本信息不符，脚本恢复先前的指针。只在本地生成快照时，使用下方构建命令，增加 `--collection freud`，改用弗洛伊德项目根目录、独立输出目录和 `/fctp-library/releases` 地址。
+
+弗洛伊德清单在下述公共格式上增加 `collection: "freud"` 和 `freud_titles`。后者按中译文件路径记录中文篇名。正文以 GW 卷目录和文件名中的编号配对。编者序和书目说明按文件名归入对应分卷。补遗卷只包含公开中译，目录和阅读视图均允许缺少原文。
+
+仅选取提交中的公开 GW 文章、附录、补遗中译、术语表、知识卡、配图、互引索引和说明文件。发布副本会移除指向私有影印件的补遗导航，将知识卡中指向补遗原文的段号链接改指相同段号的中译，并将说明文档中指向包外协作文档及 HTML 术语表的链接改为固定提交地址。哈希以发布副本为准。原项目工作树保持原样。
+
+同步一篇弗洛伊德文本时先处理正文和引用附件，再单独同步同一版本的 `references/lacan.json`。索引同步失败或存在本地修改时，已保存的正文仍可阅读。用户也可在任一文本清单独立更新索引。使用默认接口且尚无本地索引时，首次成功同步研讨班课文也会下载索引。手动刷新目录或开启启动检查后，插件会检查已有索引并保留本地修改。
+
+## 从 GitHub reading 分支更新拉康研讨班
 
 公开同步文库使用内容仓库的 `reading` 分支；`main` 保存带段后笔记的原版。内容仓库的发布脚本从确定的 `main` 提交生成移除段后笔记的阅读版，并在 `.reading-source.json` 中记录原始提交、转换版本和处理数量。不要将工作树中的未提交稿件直接打包发布。
 
@@ -61,7 +97,7 @@ snapshot-output/
 
 `release.json` 保存该不可变版本首次生成时的发布信息，供维护者复用版本；客户端只需读取公开接口返回的相同元数据。`latest.json` 在完整版本生成、校验或复用成功后才原子替换。构建失败保留先前的 `latest.json`。
 
-## 内容范围
+## 拉康文库内容范围
 
 公开内容目录为 `texts/`、`知识库/`、`术语表/`、`assets/`，另包含根目录的 `README.md`、`LICENSE`、`LICENSE.md` 和 `NOTICE.md`（存在时）。内容目录中的文件扩展名限定为：
 
@@ -76,7 +112,7 @@ snapshot-output/
 
 ## 最新版本接口
 
-公开只读接口为 `GET https://kotoba-rin.com/wp-json/lctp/v1/project`。它返回 `latest.json` 的内容，不在读者请求期间拉取仓库或重新压缩。接口不需要读者的 WordPress 账号或应用密码。
+两个公开只读接口分别返回本库的 `latest.json`，请求期间无需拉取仓库或重新压缩。读者无需 WordPress 账号或应用密码。以下示例使用拉康研讨班接口。
 
 ```json
 {
@@ -114,7 +150,7 @@ snapshot-output/
 
 `size` 和 `sha256` 始终针对原文件字节，包括换行和二进制图片。URL 对 UTF-8 路径进行百分号编码。清单中的文件与 ZIP 条目一一对应，ZIP 中没有额外包裹目录。ZIP 固定条目顺序、时间戳与权限，同一内容生成相同压缩包。
 
-首次导入空文库可使用完整 ZIP；后续同步比较清单与本地已应用基线，仅获取需要的原始文件。无变更时无需重新下载正文或图片。文件从新清单消失代表上游删除；客户端仍须判断本地是否修改过，不能据此直接删除用户文件。
+完整 ZIP 可用于离线核验或单独导入空目录。请勿将整包直接解压到已有翻译库。插件界面按选定课次、篇目或知识卡下载，仅获取需要的文件。无变更时无需重新下载正文或图片。文件从新清单消失时应保留已有本地版本。
 
 客户端在写入前校验路径、版本、完整性和大小。`state.json` 按文件路径保存上次成功同步的 SHA-256 校验值，不保存完整正文基线，也不向正文或 `.base` 配置写入校验字段。本地文件与该校验值不同，就跳过该文件所属的整课原译文及引用附件，不执行自动合并。改译文、备注、注释、笔记、空白和格式都按同一规则保护。既有文件缺少可信基线且与发布版本不同，也保守跳过。
 

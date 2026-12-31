@@ -175,6 +175,46 @@ assert.strictEqual(openedFromAnnotation.length, 1);
 assert.deepStrictEqual(openedFromAnnotation[0].renderedElements, [groupedFirst.wrapper, groupedSecond.wrapper, secondNote.wrapper]);
 cleanupAnnotation();
 
+for (const [translation, id] of [
+  ["texts/01_GW-I_1892-1899/translation/01-Studien.md", "freud-01-01-0001"],
+  ["supplement/19_GW-Nachtragsband_1885-1938/translation/01-Bericht.md", "freud-nb-01-0001"],
+  ["appendices/translation/GW-01-Vorwort-der-Herausgeber.md", "gw-ed-01-0001"],
+  ["appendices/bibliography/translation/GW-01-Bibliographische-Anmerkung.md", "gw-bib-01-0001"],
+]) {
+  const wrapper = new Element();
+  const title = wrapper.append(new Element("h2"));
+  const text = "<!-- id: " + id + " -->\n<!-- gw-pages: 12 -->\n## 前言";
+  const preview = { getSectionInfo: () => ({ text, lineStart: 2, lineEnd: 2 }) };
+  const opened = locateTranslationPreviewTarget(eventFor(title), wrapper, preview, { sourcePath: translation });
+  assert.strictEqual(opened.segmentId, id);
+  assert.strictEqual(opened.snapshot.markdown, "## 前言");
+  const original = translation.replace("/translation/", translation.startsWith("appendices/") ? "/" : "/original/");
+  assert.strictEqual(locateTranslationPreviewTarget(eventFor(title), wrapper, preview, { sourcePath: original }), null);
+}
+
+const quotedPath = "texts/05_GW-V_1904-1905/translation/03-Drei-Abhandlungen.md";
+const quoted = [
+  "<!-- id: freud-05-03-0309 -->", "<!-- gw-type: note -->", "> [注12](#freud-05-03-0062) 原注开头。", ">",
+  "> <!-- id: freud-05-03-0310 -->", "> <!-- gw-note-head: freud-05-03-0309 -->", "> 原注的第二段。",
+].join("\n");
+const quote = new Element("blockquote");
+const noteStart = quote.append(new Element("p"));
+noteStart.textContent = "注12 原注开头。";
+const noteEnd = quote.append(new Element("p"));
+noteEnd.textContent = "原注的第二段。";
+const noteInfo = { text: quoted, lineStart: 2, lineEnd: 6 };
+const clickNote = node => locateTranslationPreviewTarget(eventFor(node), quote, { getSectionInfo: () => noteInfo }, { sourcePath: quotedPath });
+assert.strictEqual(clickNote(noteStart).segmentId, "freud-05-03-0309");
+const tail = clickNote(noteEnd);
+assert.strictEqual(tail.segmentId, "freud-05-03-0310");
+assert.strictEqual(tail.snapshot.markdown, "> 原注的第二段。");
+assert.deepStrictEqual(tail.renderedElements, [noteEnd], "only hide the paragraph actually being edited");
+assert.strictEqual(clickNote(quote), null);
+noteInfo.text = quoted + "\n<!-- id: freud-05-03-0310 -->\n冲突。";
+assert.strictEqual(clickNote(noteEnd), null, "a duplicate continuation ID must not redirect edits to the head");
+noteInfo.text = quoted.replace("[注12](#freud-05-03-0062) 原注开头。", "原注的第二段。");
+assert.strictEqual(clickNote(noteEnd), null, "never choose between identical text in a shared blockquote");
+
 const parseComments = SegmentParser.prototype.parseComments;
 let scans = 0;
 try {

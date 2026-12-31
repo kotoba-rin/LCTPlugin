@@ -254,7 +254,14 @@ const run = async () => {
     },
   });
   const restoredView = new LacanBilingualReadingView({ contentEl: restoredRoot }, plugin);
+  const referenceTargets = [];
+  plugin.renderFreudReferences = (lane, block) => referenceTargets.push([lane.dataset.language, block.ids]);
   await restoredView.setState({ sourcePath: originalPath, scrollTop: 144 });
+  delete plugin.renderFreudReferences;
+  assert.deepStrictEqual(referenceTargets, [
+    ["translation", ["s7-01-0001"]],
+    ["translation", ["s7-01-0002", "s7-01-0003"]],
+  ], "attach Freud references to the Chinese lane only and include merged IDs");
   assert.strictEqual(restoredRoot.scrollTop, 144, "restoration must wait until the scrollable lesson body exists");
   await restoredView.onClose();
   const hiddenRoot = new MockElement();
