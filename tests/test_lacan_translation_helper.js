@@ -1049,7 +1049,8 @@ try {
       assert.strictEqual(headerEl.children.length, 2, "reading toolbar must mount before native view actions");
       assert.strictEqual(headerEl.children[1], actionsEl, "native view actions must be preserved");
       let mountedToolbar = headerEl.children[0];
-      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读"], "the toolbar must contain only the retained bilingual reading action");
+      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读", "段号定位"],
+        "seminars offer reading and cross-vault navigation without the legacy Fork selector");
       const unrelatedFile = Object.assign(new MockTFile(), { path: "知识库/欲望.md", extension: "md" });
       toolbarPlugin.app.workspace.getActiveFile = () => unrelatedFile;
       toolbarPlugin.renderReadingToolbar();
@@ -1063,7 +1064,7 @@ try {
       toolbarPlugin.renderReadingToolbar();
       mountedToolbar = headerEl.children[0];
       assert.strictEqual(headerEl.children[1], actionsEl);
-      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读"]);
+      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读", "段号定位"]);
 
       const notesFile = Object.assign(new MockTFile(), { path: "texts/s7-l-ethique-de-la-psychanalyse/notes/s7-01.md", extension: "md" });
       headerEl.children = [actionsEl];

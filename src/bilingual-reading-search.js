@@ -2,34 +2,44 @@ let nextSearchId = 0;
 const BLOCK_TAGS = new Set(["P", "DIV", "SECTION", "BLOCKQUOTE", "LI", "UL", "OL", "PRE", "TABLE", "TR", "TD", "TH", "H1", "H2", "H3", "H4", "H5", "H6"]);
 const EXCLUDED = "script, style, input, textarea, button, select, svg, .katex-mathml, .lacan-translation-inline-editor";
 
+function indexBody(body, win) {
+  const nodes = [];
+  let text = "";
+  const newline = () => { if (text && !text.endsWith("\n")) text += "\n"; };
+  const visit = (node) => {
+    if (node.nodeType === 3) {
+      const value = node.nodeValue || "";
+      nodes.push({ node, start: text.length, end: text.length + value.length });
+      text += value;
+      return;
+    }
+    if (node.nodeType !== 1 || node.matches(EXCLUDED) || node.hidden) return;
+    const style = win?.getComputedStyle?.(node);
+    if (style?.display === "none" || style?.visibility === "hidden") return;
+    if (node.tagName === "BR") { newline(); return; }
+    const block = BLOCK_TAGS.has(node.tagName);
+    if (block) newline();
+    for (const child of node.childNodes) visit(child);
+    if (block) newline();
+  };
+  visit(body);
+  return { text, nodes };
+}
+
 // Ranges span inline Markdown formatting without wrapping or replacing its DOM.
-function findTextRanges(rootEl, query) {
+function findTextRanges(rootEl, query, cache) {
   if (!query) return [];
   const doc = rootEl.ownerDocument;
   const win = doc.defaultView;
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
   const ranges = [];
   for (const body of rootEl.querySelectorAll(".lacan-bilingual-content")) {
-    const nodes = [];
-    let text = "";
-    const newline = () => { if (text && !text.endsWith("\n")) text += "\n"; };
-    const visit = (node) => {
-      if (node.nodeType === 3) {
-        const value = node.nodeValue || "";
-        nodes.push({ node, start: text.length, end: text.length + value.length });
-        text += value;
-        return;
-      }
-      if (node.nodeType !== 1 || node.matches(EXCLUDED) || node.hidden) return;
-      const style = win?.getComputedStyle?.(node);
-      if (style?.display === "none" || style?.visibility === "hidden") return;
-      if (node.tagName === "BR") { newline(); return; }
-      const block = BLOCK_TAGS.has(node.tagName);
-      if (block) newline();
-      for (const child of node.childNodes) visit(child);
-      if (block) newline();
-    };
-    visit(body);
+    let entry = cache?.get(body);
+    if (!entry) {
+      entry = indexBody(body, win);
+      cache?.set(body, entry);
+    }
+    const { text, nodes } = entry;
     pattern.lastIndex = 0;
     let firstIndex = 0;
     let lastIndex = 0;
@@ -72,8 +82,8 @@ class BilingualReadingSearch {
     const input = bar.appendChild(doc.createElement("input"));
     input.className = "lacan-bilingual-search-input";
     input.type = "search";
-    input.placeholder = "查找中法正文…";
-    input.setAttribute("aria-label", "查找中法正文");
+    input.placeholder = "查找双语正文…";
+    input.setAttribute("aria-label", "查找双语正文");
     input.setAttribute("spellcheck", "false");
     const count = bar.appendChild(doc.createElement("span"));
     count.className = "lacan-bilingual-search-count";
@@ -117,6 +127,7 @@ class BilingualReadingSearch {
     const Observer = doc.defaultView?.MutationObserver;
     if (Observer) {
       this.observer = new Observer(() => {
+        this.indexedBodies = null;
         clearTimeout(this.refreshTimer);
         this.refreshTimer = setTimeout(() => this.refresh(), 80);
       });
@@ -138,6 +149,7 @@ class BilingualReadingSearch {
   }
 
   clearMatches() {
+    this.indexedBodies = null;
     this.matches = [];
     this.paint();
   }
@@ -145,7 +157,10 @@ class BilingualReadingSearch {
   refresh({ scroll = false } = {}) {
     clearTimeout(this.refreshTimer);
     if (!this.isOpen) return;
-    this.matches = findTextRanges(this.view.contentRoot(), this.input.value);
+    // Thousands of GW paragraphs can be searched repeatedly as the reader
+    // types. Reuse text offsets only while we can observe DOM changes.
+    if (this.observer && this.view.freudLanes) this.indexedBodies ??= new WeakMap();
+    this.matches = findTextRanges(this.view.contentRoot(), this.input.value, this.indexedBodies);
     this.index = Math.min(this.index, Math.max(0, this.matches.length - 1));
     this.paint();
     if (scroll) this.scrollToMatch();

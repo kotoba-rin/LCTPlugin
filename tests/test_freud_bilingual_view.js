@@ -1,0 +1,247 @@
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+
+// A deterministic vertical layout for testing both languages of the same ID.
+let root;
+let markdownRenders = 0;
+let styleReads = 0;
+const doc = {
+  createElement: (tag) => new Element(tag),
+  createRange: () => ({
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+    setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; },
+  }),
+  defaultView: {
+    getComputedStyle() { styleReads++; return {}; },
+    MutationObserver: class {
+      constructor(onChange) { this.onChange = onChange; }
+      observe() {}
+      disconnect() {}
+    },
+  },
+};
+
+class Element {
+  constructor(tag = "div", { cls, text, attr } = {}) {
+    this.ownerDocument = doc;
+    this.nodeType = 1;
+    this.tagName = tag.toUpperCase();
+    this.className = cls || "";
+    this.attributes = attr || {};
+    this.dataset = {};
+    this.listeners = {};
+    this.scrollTop = 0;
+    this.value = "";
+    this.textContent = text;
+  }
+  set textContent(text) {
+    this.childNodes = text ? [{ parentElement: this, nodeType: 3, nodeValue: text, textContent: text }] : [];
+  }
+  get textContent() { return this.childNodes.map((child) => child.textContent).join(""); }
+  addClass(cls) { this.className += " " + cls; }
+  setAttribute(key, value) { this.attributes[key] = value; }
+  getAttribute(key) { return this.attributes[key]; }
+  appendChild(child) { this.childNodes.push(child); child.parentElement = this; return child; }
+  insertBefore(child) { this.childNodes.unshift(child); }
+  remove() {}
+  focus() {}
+  select() {}
+  replaceChildren(...children) {
+    this.childNodes = [];
+    for (const child of children) this.appendChild(child);
+    this.querySelectorAll(".lacan-bilingual-language").forEach((lane, i) => { lane.offset = (i + 1) * 80; });
+  }
+  createEl(tag, options) { return this.appendChild(new Element(tag, options)); }
+  createSpan(options) { return this.createEl("span", options); }
+  createDiv(options) { return this.createEl("div", options); }
+  addEventListener(type, listener) { this.listeners[type] = listener; }
+  matches(selector) {
+    return selector === this.tagName.toLowerCase()
+      || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1)));
+  }
+  closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector); }
+  querySelectorAll(selector) {
+    const hits = [];
+    for (const child of this.childNodes) {
+      if (child.nodeType !== 1) continue;
+      if (child.matches(selector)) hits.push(child);
+      hits.push(...child.querySelectorAll(selector));
+    }
+    return hits;
+  }
+  getBoundingClientRect() {
+    const top = 10 + (this === root ? 0 : this.offset - root.scrollTop);
+    return { top, bottom: top + 80, height: root.hidden ? 0 : 80 };
+  }
+}
+
+const load = Module._load;
+Module._load = function (name, ...args) {
+  if (name !== "obsidian") return load.call(this, name, ...args);
+  return {
+    FileView: class {
+      constructor() { this.containerEl = new Element(); this.contentEl = this.containerEl.appendChild(root); }
+      getState() { return {}; }
+      async setState() {}
+      async onClose() {}
+      addAction() {}
+    },
+    Scope: class { register() {} },
+    Component: class { load() {} unload() {} },
+    MarkdownRenderer: {
+      async render(app, markdown, body) {
+        markdownRenders++;
+        body.textContent = markdown;
+        const href = markdown.match(/href="(#[^"]+)"/)?.[1];
+        const dataHref = markdown.match(/\]\((#[^)]+)\)/)?.[1];
+        if (href || dataHref) body.createEl("a", { attr: href ? { href } : { "data-href": dataHref } });
+      },
+    },
+    normalizePath: (path) => path,
+  };
+};
+const { LacanBilingualReadingView } = require("../src/bilingual-reading-view");
+Module._load = load;
+
+const original = "texts/02_GW-II-III_1900-1901/original/01-Die-Traumdeutung-1900.md";
+const translation = original.replace("/original/", "/translation/");
+const bodyId = "freud-02-01-0119";
+const noteId = "freud-02-01-1557";
+const continuation = "freud-02-01-1558";
+const last = "freud-02-01-1559";
+
+function fixture(chinese, extra) {
+  return [
+    chinese ? '# 释梦<a href="#' + noteId + '">[注1]</a>' : "# Die Traumdeutung[¹](#" + noteId + ")",
+    "<!-- source-language: de -->",
+    "<!-- id: " + bodyId + " -->",
+    '<a id="freud-02-01-title"></a>',
+    chinese ? '正文<a href="#' + noteId + '">[注1]</a>' : "Text[¹](#" + noteId + ")",
+    "<!-- id: " + noteId + " -->",
+    "<!-- gw-note-anchor: " + bodyId + " -->",
+    "> [1](#" + bodyId + ") " + (chinese ? "原注" : "Anmerkung"),
+    "> <!-- id: " + continuation + " -->",
+    "> <!-- gw-note-anchor: " + bodyId + " -->",
+    "> <!-- gw-note-head: " + noteId + " -->",
+    "> " + (chinese ? "续注中可查找格列佛" : "Gullivers Reisen"),
+    "<!-- id: " + last + " -->",
+    "<!-- source-language: en -->",
+    chinese ? "英文段" : "English passage.",
+    ...Array.from({ length: extra }, (_, i) => "<!-- id: freud-02-01-" + (3000 + i) + " -->\n"
+      + (chinese ? "后文" : "Absatz ") + i),
+  ].join("\n\n");
+}
+
+function setup(extra = 0) {
+  root = new Element();
+  markdownRenders = 0;
+  const backlinks = [];
+  const texts = new Map([[original, fixture(false, extra)], [translation, fixture(true, extra)]]);
+  const view = new LacanBilingualReadingView({}, {
+    app: {
+      vault: {
+        getAbstractFileByPath: (path) => texts.has(path) && { path, extension: "md" },
+        cachedRead: ({ path }) => texts.get(path),
+      },
+    },
+    settings: { segmentAiEnabled: true },
+    bindTranslationBlockEditing: () => assert.fail("Freud lanes must be read-only"),
+    createSegmentAiPreviewControl: () => assert.fail("Freud lanes must not request AI controls"),
+    renderReadingToolbar() {},
+    renderLacanBacklinks(host, id) {
+      assert.equal(host.dataset.language, "translation");
+      assert.ok(host.childNodes.at(-1).matches(".lacan-bilingual-content"));
+      backlinks.push(id);
+      host.createDiv({ text: "相关研讨班" });
+    },
+  });
+  return { view, backlinks };
+}
+
+async function testNavigation() {
+  const { view, backlinks } = setup();
+  root.hidden = true;
+  await view.setState({ sourcePath: translation, segmentId: continuation });
+  assert.equal(root.dataset.lctFreud, "true", root.textContent);
+  assert.equal(root.scrollTop, 0);
+  assert.equal(view.getState().readingPosition.segmentId, continuation);
+  root.hidden = false;
+  view.onResize();
+  assert.equal(root.scrollTop, 480);
+  assert.equal(view.getState().readingPosition.segmentId, continuation);
+  assert.equal(view.getState().readingPosition.language, "translation");
+  assert.deepEqual(backlinks, [bodyId, noteId, continuation, last]);
+  assert.equal(view.originalLabel, "德语原文");
+  const { original: de, translation: zh } = view.freudLanes;
+  assert.equal(de.get(bodyId).getAttribute("lang"), "de");
+  assert.equal(de.get(last).getAttribute("lang"), "en");
+  assert.ok(de.get(last).textContent.startsWith("英语原文"));
+  assert.equal(zh.get(last).getAttribute("lang"), "zh");
+  const pairs = root.querySelectorAll(".lacan-bilingual-pairs")[0];
+  const click = (target) => {
+    const event = { target, preventDefault() { this.handled = true; }, stopPropagation() {} };
+    pairs.listeners.click(event);
+    return Boolean(event.handled);
+  };
+  for (const [lanes, start] of [[de, 80], [zh, 160]]) {
+    assert.ok(click(lanes.get(bodyId).querySelectorAll("a")[0]));
+    assert.equal(root.scrollTop, start + 160);
+    assert.ok(click(lanes.get(noteId).querySelectorAll("a")[0]));
+    assert.equal(root.scrollTop, start);
+    assert.ok(click(lanes.get(continuation).querySelectorAll("a")[0]));
+    assert.equal(root.scrollTop, start);
+  }
+  const otherFile = zh.get(bodyId).createEl("a", { attr: { href: "other.md#" + noteId } });
+  assert.equal(click(otherFile), false);
+  assert.equal(view.scrollToSegment("#^" + last), true);
+  assert.equal(root.scrollTop, 640);
+  assert.equal(view.scrollToSegment("missing"), false);
+  const title = root.querySelectorAll("h1")[0];
+  assert.doesNotMatch(title.textContent, /#freud-/);
+  assert.equal(title.querySelectorAll(".lct-freud-title-zh")[0].textContent, "释梦[注1]");
+  title.querySelectorAll("a")[0].listeners.click({ preventDefault() {} });
+  assert.equal(root.scrollTop, 240);
+  title.querySelectorAll("a")[1].listeners.click({ preventDefault() {} });
+  assert.equal(root.scrollTop, 320);
+  assert.equal(view.getReadingPosition().language, "translation");
+  assert.equal(view.scrollToSegment("freud-02-01-title"), true);
+  assert.equal(root.scrollTop, 0);
+  await view.setState({ sourcePath: original, readingPosition: { segmentId: noteId, language: "original" } });
+  assert.equal(root.scrollTop, 240);
+  await view.onClose();
+  assert.equal(view.scrollToSegment(bodyId), false);
+}
+
+async function testLongVolume() {
+  const { view, backlinks } = setup(2100);
+  await view.setState({ sourcePath: original, segmentId: "freud-02-01-5099" });
+  assert.equal(backlinks.length, 2104);
+  assert.equal(new Set(backlinks).size, 2104);
+  assert.equal(root.scrollTop, 4207 * 80);
+  assert.equal(view.getReadingPosition().language, "original");
+  assert.equal(markdownRenders, 6, "only the two note links and four blockquotes need Markdown rendering");
+  assert.ok(view.scrollToSegment(continuation));
+  assert.equal(root.scrollTop, 480);
+  view.showSearch();
+  const search = view.readingSearch;
+  const find = (query) => {
+    search.input.value = query;
+    search.input.listeners.input();
+    return search.matches.length;
+  };
+  assert.doesNotMatch(search.input.placeholder, /中法/);
+  assert.equal(find("gullivers"), 1);
+  const reads = styleReads;
+  assert.equal(find("格列佛"), 1);
+  assert.equal(find("后文2099"), 1);
+  assert.equal(find("相关研讨班"), 0);
+  assert.equal(styleReads, reads, "typing should reuse the read-only text index");
+  view.freudLanes.translation.get(continuation).querySelectorAll(".lacan-bilingual-content")[0].textContent = "更新";
+  search.observer.onChange();
+  assert.equal(find("更新"), 1);
+  assert.equal(find("格列佛"), 0);
+  await view.onClose();
+}
+
+testNavigation().then(testLongVolume).then(() => console.log("Freud bilingual view tests passed"))
+  .catch((error) => { console.error(error); process.exitCode = 1; });

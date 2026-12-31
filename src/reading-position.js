@@ -33,7 +33,7 @@ function captureBilingualReadingPosition(rootEl) {
   return null;
 }
 
-function restoreBilingualReadingPosition(rootEl, position) {
+function restoreBilingualReadingPosition(rootEl, position, onRestore) {
   if (!rootEl?.getBoundingClientRect || !position?.segmentId) return false;
   const requested = readingPosition(position.segmentId, position.segmentIds, position.language);
   const lanes = Array.from(rootEl.querySelectorAll?.(BILINGUAL_LANES) || [])
@@ -46,6 +46,7 @@ function restoreBilingualReadingPosition(rootEl, position) {
     || lanes.find(exact) || lanes.find(alias);
   if (!target) return false;
   rootEl.scrollTop += target.rect.top - rootEl.getBoundingClientRect().top;
+  onRestore?.(target.position);
   return true;
 }
 
