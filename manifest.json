@@ -1,7 +1,7 @@
 {
   "id": "lacan-translation-helper",
   "name": "Lacan Translation Helper",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "minAppVersion": "1.8.0",
   "description": "Read Lacan and Freud in parallel with Chinese translations, follow paragraph references between vaults, and annotate Lacan seminars.",
   "author": "Lacan Chinese Translation Project",
