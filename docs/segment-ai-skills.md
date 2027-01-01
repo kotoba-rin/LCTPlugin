@@ -6,7 +6,7 @@
 
 本节描述 Codex 提供方。Claude Code 与 DeepSeek Harness 的当前适配不提供 Skill 清单，返回空目录，不复用 Codex 的已保存目录。三种 CLI 的会话、模型和能力缓存分别保存，见 [CLI 适配说明](cli-providers.md)。
 
-Codex 使用此电脑配置的 CLI（留空则自动检测 PATH、登录 Shell 和常见安装目录）。以当前项目根目录作为 App Server 的 `cwd`，调用 `skills/list({ cwds: [vaultRoot], forceReload: true })`。清单来自该 Agent 自己的发现机制，不硬编码 Skill 名称，不扫描其他 Agent 的安装目录，不添加任意外部搜索路径。
+Codex 使用此电脑配置的 CLI（留空时从 Obsidian 继承的 PATH 和常见安装目录自动查找）。以当前项目根目录作为 App Server 的 `cwd`，调用 `skills/list({ cwds: [vaultRoot], forceReload: true })`。清单来自该 Agent 自己的发现机制，不硬编码 Skill 名称，不扫描其他 Agent 的安装目录，不添加任意外部搜索路径。
 
 纳入范围：
 

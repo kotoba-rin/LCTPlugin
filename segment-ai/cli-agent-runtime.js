@@ -48,13 +48,13 @@ class CliAgentRuntime {
     cliPath = "",
     defaultModel = "",
     defaultReasoningEffort = "",
-    environment = process.env,
+    environment,
     platform = process.platform,
     spawnProcess = spawn,
     discoverCli: discover = discoverCli,
     turnTimeoutMs = 10 * 60 * 1000,
     stopTimeoutMs = 1500,
-    terminateProcess = terminateProcessTree,
+    terminateProcess = (child, signal, osPlatform) => terminateProcessTree(child, signal, osPlatform, spawnProcess),
   } = {}) {
     if (!Object.hasOwn(PROVIDER_NAMES, provider) || !path.isAbsolute(String(vaultRoot || ""))) {
       throw new TypeError("CliAgentRuntime requires a supported provider and absolute vaultRoot.");
@@ -88,12 +88,13 @@ class CliAgentRuntime {
     };
   }
 
-  async ensureServer() {
+  async ensureServer({ probeOnly = false } = {}) {
     if (this.closed) throw this.error("RuntimeClosed", "本地 Agent 已关闭，请重新启用 AI 功能。");
     const cli = await this.discoverCli(this.provider, {
       configuredPath: this.configuredCliPath,
       environment: this.environment,
       platform: this.platform,
+      probeOnly,
       readVersion: false,
     });
     this.diagnostics.cliPath = cli.path;
@@ -104,7 +105,7 @@ class CliAgentRuntime {
   }
 
   async listModels() {
-    await this.ensureServer();
+    await this.ensureServer({ probeOnly: true });
     return [];
   }
 
@@ -229,7 +230,7 @@ class CliAgentRuntime {
       try {
         active.child = this.spawnProcess(invocation.command, invocation.args, {
           cwd: this.vaultRoot,
-          env: { ...environment },
+          env: environment || {},
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           shell: false,
@@ -477,7 +478,7 @@ async function createInvocationArtifacts({ provider, baseInstructions, researchE
   try {
     await fs.chmod(directory, 0o700);
     const instructionsPath = path.join(directory, "instructions.txt");
-    await fs.writeFile(instructionsPath, baseInstructions || "你是只读翻译助手。不得创建、修改或删除文件。", { mode: 0o600 });
+    await fs.writeFile(instructionsPath, baseInstructions || "你是只读翻译助手。不得创建、修改或删除文件。", { flag: "wx", mode: 0o600 });
     if (provider === "claude") return { instructionsPath, dispose };
     const pluginPath = path.join(directory, "read-only-policy.mjs");
     const patchPath = path.join(directory, "invocation.patch.json");
@@ -501,8 +502,8 @@ async function createInvocationArtifacts({ provider, baseInstructions, researchE
       { insert: [{ id: "lctp-read-only-policy", name: pluginPath,
         config: { instructionsPath, allowedTools, nonce } }] },
     ];
-    await fs.writeFile(pluginPath, DEEPSEEK_POLICY_PLUGIN, { mode: 0o600 });
-    await fs.writeFile(patchPath, JSON.stringify(patch), { mode: 0o600 });
+    await fs.writeFile(pluginPath, DEEPSEEK_POLICY_PLUGIN, { flag: "wx", mode: 0o600 });
+    await fs.writeFile(patchPath, JSON.stringify(patch), { flag: "wx", mode: 0o600 });
     return { instructionsPath, patchPath, nonce, dispose };
   } catch (error) {
     await dispose();
@@ -517,11 +518,14 @@ function extractClaudeText(content) {
     .map((block) => block.text).join("");
 }
 
-function terminateProcessTree(child, signal, platform) {
+function terminateProcessTree(child, signal, platform, spawnProcess) {
   if (platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
     try {
-      const killer = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])], {
-        stdio: "ignore", windowsHide: true, shell: false,
+      const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+      if (!/^[a-z]:[\\/]/i.test(root)) return child.kill(signal);
+      const command = path.win32.join(root, "System32", "taskkill.exe");
+      const killer = spawnProcess(command, ["/PID", String(child.pid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])], {
+        stdio: "ignore", windowsHide: true, shell: false, env: { SystemRoot: root, WINDIR: root },
       });
       killer.on("error", () => { try { child.kill(signal); } catch {} });
       return;

@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { vaultFolders } = require("./vault-folders");
 const {
   segmentUri, readBacklinks, findFreudPath, freudLinkTarget, openFreudSegment, openBilingualSegment, renderBacklinks,
   decorateSeminarReferences, protocolSegmentId, findFreudLesson,
@@ -46,7 +47,7 @@ const paths = [
   "appendices/translation/GW-01-Vorwort-der-Herausgeber.md",
 ];
 const vault = {
-  getMarkdownFiles: () => paths.map(path => ({ path })),
+  ...vaultFolders(paths),
   getAbstractFileByPath: path => ({ path }),
   cachedRead: async () => "<!-- id: " + gw + " -->\n\n译文",
 };
@@ -61,6 +62,25 @@ for (const [i, id] of [gw, nb, "gw-bib-01-0005", "gw-ed-01-0005"].entries()) {
 assert.equal(findFreudLesson(null, gw), null);
 assert.equal(findFreudLesson(catalog, seminar), null);
 assert.equal(findFreudLesson({ seminars: [...catalog.seminars, ...catalog.seminars] }, gw), null);
+const lookups = [];
+const scoped = vaultFolders([...paths,
+  "texts/01_GW-I_1892-1899/translation/01-Hypnose.md",
+  "texts/02_GW-II-III_1900-1901/notes/01-Privat.md",
+  "texts/02_GW-II-III_1900-1901/translation/archived/01-Old.md",
+  "private/translation/01-Private.md",
+]);
+const tracked = { getFolderByPath(path) { lookups.push(path); return scoped.getFolderByPath(path); } };
+assert.equal(findFreudPath(tracked, seminar), null);
+assert.equal(findFreudPath(tracked, "freud-../../private"), null);
+assert.deepEqual(lookups, [], "invalid IDs do not read any folder");
+assert.equal(findFreudPath(tracked, gw), paths[0]);
+assert.deepEqual(lookups, ["texts", "texts/02_GW-II-III_1900-1901/translation"]);
+const duplicate = vaultFolders([...paths, "texts/02_GW-another/translation/01-Another.md"]);
+assert.equal(findFreudPath(duplicate, gw), null, "ambiguous volume/work numbers do not choose a file");
+const mapped = paths[1].replace("supplement/", "texts/");
+assert.equal(findFreudPath(vaultFolders([...paths, mapped]), nb), mapped, "prefer a current download over the legacy copy");
+assert.equal(findFreudPath(vaultFolders([...paths, mapped, mapped.replace("Entwurf", "Entwurf-2")]), nb),
+  null, "an ambiguous current work cannot fall back to an old copy");
 assert.deepEqual(freudLinkTarget({ getAttribute: () => "app://obsidian.md/texts%2F02_GW%2Foriginal%2Fx.md#" + gw }),
   { id: gw, language: "original" });
 assert.equal(freudLinkTarget({ getAttribute: () => "https://example.org/#" + gw }), null);

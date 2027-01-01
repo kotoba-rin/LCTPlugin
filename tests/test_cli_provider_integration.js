@@ -1,13 +1,19 @@
 const assert = require("assert");
 const Module = require("module");
-const os = require("os");
 const { normalizeProviderSettings } = require("../segment-ai/provider-settings");
-const { migrateMachineCliPaths } = require("../segment-ai/machine-cli-settings");
+const { migrateMachineCliPaths, legacyCliPathCandidates } = require("../segment-ai/machine-cli-settings");
 
 const originalLoad = Module._load;
 const originalDocument = global.document;
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const lifecycle = [];
+const makeCliStorage = (initial = {}) => {
+  const storage = new Map([["lacan-translation-helper:cli-paths", initial]]);
+  return {
+    loadLocalStorage: (key) => clone(storage.get(key) ?? null),
+    saveLocalStorage: (key, paths) => storage.set(key, clone(paths)),
+  };
+};
 
 class MockRuntime {
   constructor(options) {
@@ -98,14 +104,6 @@ const run = async () => {
       segmentAiEnabled: false,
       segmentAiModel: "codex-model",
       segmentAiReasoningEffort: "high",
-      segmentAiCodexPath: "/custom/codex",
-      segmentAiClaudePath: "/custom/claude",
-      segmentAiDeepseekPath: "/custom/dsh",
-      segmentAiCliPathsByMachine: {
-        [`${process.platform}:${os.hostname()}`]: {
-          codex: "/custom/codex", claude: "/custom/claude", deepseek: "/custom/dsh",
-        },
-      },
       segmentAiMcpEnabled: true,
       segmentAiMcpEnabledServers: ["allowed"],
       segmentAiMaxOpenSessions: 3,
@@ -113,10 +111,13 @@ const run = async () => {
       segmentAiWorkspace: { openConversationIds: ["codex-chat"], activeConversationId: "codex-chat" },
     };
     normalizeProviderSettings(plugin.settings);
-    migrateMachineCliPaths(plugin.settings);
     plugin.getVaultBasePath = () => "/vault";
     plugin.manifest = { version: "test" };
-    plugin.app = { vault: {}, workspace: { getLeavesOfType: () => [] } };
+    plugin.app = {
+      ...makeCliStorage({ codex: "/custom/codex", claude: "/custom/claude", deepseek: "/custom/dsh" }),
+      vault: {}, workspace: { getLeavesOfType: () => [] },
+    };
+    migrateMachineCliPaths(plugin.settings, { app: plugin.app });
     plugin.saveCalls = 0;
     plugin.saveSettings = async () => { plugin.saveCalls += 1; };
     plugin.refreshSegmentAiEntrances = () => {};
@@ -343,6 +344,7 @@ const run = async () => {
   let savedStartupSettings;
   startup.saveData = async (settings) => { savedStartupSettings = clone(settings); };
   startup.app = {
+    ...makeCliStorage(),
     vault: { on: () => ({}) },
     workspace: { on: () => ({}), onLayoutReady() {} },
   };
@@ -355,7 +357,6 @@ const run = async () => {
   startup.scheduleSegmentAiMcpBackgroundCheck = () => assert.fail("startup must not run MCP preflight");
   global.document = {};
   await startup.onload();
-  const machineKey = `${process.platform}:${os.hostname()}`;
   assert.strictEqual(startup.settings.segmentAiProvider, "codex");
   for (const settings of [startup.settings, savedStartupSettings,
     ...Object.values(startup.settings.segmentAiProviderProfiles)]) {
@@ -365,9 +366,11 @@ const run = async () => {
     "runSegmentAiMcpBackgroundCheck", "refreshSegmentAiMcpServers"]) {
     assert.strictEqual(typeof PluginClass.prototype[method], "undefined", `${method} should be retired`);
   }
+  assert.strictEqual(startup.getSegmentAiCliPath("codex"), "", "unconfirmed legacy paths must never run");
+  assert.ok(!savedStartupSettings.segmentAiCodexPath);
+  assert.deepStrictEqual(savedStartupSettings.segmentAiLegacyCliCandidates.codex, ["/legacy/codex"]);
   if (process.platform !== "win32") {
-    assert.strictEqual(startup.settings.segmentAiCliPathsByMachine[machineKey].codex, "/legacy/codex");
-    assert.strictEqual(startup.getSegmentAiCliPath("codex"), "/legacy/codex");
+    assert.deepStrictEqual(legacyCliPathCandidates(startup.settings, "codex"), ["/legacy/codex"]);
   }
   startup.loadData = async () => ({
     segmentAiCodexPath: "/other-machine/codex",
@@ -375,6 +378,9 @@ const run = async () => {
   });
   await startup.onload();
   assert.strictEqual(startup.getSegmentAiCliPath("codex"), "", "startup must not import another host's synced legacy path");
+  assert.strictEqual(Object.hasOwn(savedStartupSettings, "segmentAiCliPathsByMachine"), false);
+  assert.deepStrictEqual(savedStartupSettings.segmentAiLegacyCliCandidates.codex, ["/other-machine/codex"]);
+  assert.ok(!JSON.stringify(savedStartupSettings).includes("darwin:other-machine"));
 };
 
 const testTimeout = setTimeout(() => {

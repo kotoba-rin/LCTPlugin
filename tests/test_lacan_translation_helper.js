@@ -1,4 +1,5 @@
 const assert = require("assert");
+const { vaultFolders } = require("./vault-folders");
 const Module = require("module");
 const path = require("path");
 
@@ -77,6 +78,38 @@ try {
   ));
   const plugin = Object.create(PluginClass.prototype);
   assert.strictEqual(mockNormalizePath(""), "/");
+
+  const diagnosticPlugin = Object.create(PluginClass.prototype);
+  diagnosticPlugin.settings = { segmentAiEnabled: true, segmentAiProvider: "claude" };
+  diagnosticPlugin.manifest = { version: "0.3.1" };
+  const conversation = {
+    id: "private-chat", requestedId: "private-passage", primaryId: "private-volume",
+    contextHash: "private-hash", status: "failed", error: { code: "CliNotFound", message: "private-error" },
+  };
+  diagnosticPlugin.segmentAiState = {
+    conversations: [conversation], activeConversationId: conversation.id, openConversationIds: [conversation.id],
+  };
+  diagnosticPlugin.segmentAiRuntime = { getDiagnostics: () => ({
+    initialized: true, cliPath: "/private/bin", userAgent: "private-host", lastErrorCode: "private-error",
+  }) };
+  const copies = [];
+  const win = { navigator: { clipboard: { writeText: async (text) => copies.push(text) } } };
+  await diagnosticPlugin.copySegmentAiDiagnostics(win);
+  assert.strictEqual(copies.length, 1);
+  assert.ok(!copies[0].includes("private"));
+  const shared = JSON.parse(copies[0]);
+  assert.strictEqual(shared.errorCode, "CliNotFound");
+  assert.strictEqual(shared.runtime.initialized, true);
+  assert.strictEqual(shared.openConversationCount, 1);
+  conversation.error.code = "private-data";
+  conversation.status = "private-state";
+  assert.strictEqual(diagnosticPlugin.getSegmentAiDiagnostics().errorCode, "Unknown");
+  assert.ok(!JSON.stringify(diagnosticPlugin.getSegmentAiDiagnostics()).includes("private"));
+  const { writeClipboardText } = require("../src/clipboard");
+  await assert.rejects(writeClipboardText("private", {}), /无法写入剪贴板/);
+  await assert.rejects(writeClipboardText("private", { navigator: { clipboard: {
+    writeText: async () => { throw new Error("private"); },
+  } } }), /无法写入剪贴板/);
 
   const syncPlugin = Object.create(PluginClass.prototype);
   syncPlugin.settings = {
@@ -454,9 +487,7 @@ try {
       getAbstractFileByPath(filePath) {
         return previewFiles.get(filePath) || null;
       },
-      getAllLoadedFiles() {
-        return [...previewFiles.values()];
-      },
+      ...vaultFolders(() => previewFiles.values()),
       async cachedRead(file) {
         return previewTexts.get(file.path) || "";
       },
@@ -1415,7 +1446,7 @@ try {
   cliPathPlugin.saveSettings = async () => { cliPathChanges.push("save"); };
   cliPathPlugin.resetSegmentAiRuntime = async () => { cliPathChanges.push("reset"); };
   await cliPathPlugin.setSegmentAiCodexPath("  /new/codex  ");
-  assert.strictEqual(cliPathPlugin.settings.segmentAiCodexPath, "/new/codex");
+  assert.strictEqual(cliPathPlugin.getSegmentAiCliPath("codex"), "/new/codex");
   assert.deepStrictEqual(cliPathPlugin.settings.segmentAiModelCatalog, []);
   assert.strictEqual(cliPathPlugin.settings.segmentAiModelCatalogUpdatedAt, 0);
   assert.deepStrictEqual(cliPathPlugin.settings.segmentAiSkillCatalog, []);

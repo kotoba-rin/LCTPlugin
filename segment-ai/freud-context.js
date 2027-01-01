@@ -38,7 +38,7 @@ function freudDocument(sourcePath, requestedId) {
 async function findVolumeGlossary(document, listMarkdownPaths) {
   if (document.glossaryPath) return document.glossaryPath;
   const prefix = `texts/${document.volume}_GW-`;
-  const candidates = (await listMarkdownPaths(prefix)).filter((path) => (
+  const candidates = (await listMarkdownPaths(prefix, { directChild: "glossary.md" })).filter((path) => (
     path.startsWith(prefix) && /^texts\/\d{2}_GW-[^/]+\/glossary\.md$/.test(path)
   ));
   return candidates.length === 1 ? candidates[0] : null;

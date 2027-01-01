@@ -66,6 +66,7 @@ function setup(overrides = {}, popupOptions = {}) {
   paragraph.textContent = "Le processus de l’identification au père.";
   const view = { containerEl: container, getViewType: () => "markdown" };
   const plugin = {
+    runWithNotice: (action) => action(),
     settings: { frenchLookupEnabled: true, frenchLookupTrigger: "selection", frenchLookupWordbookId: "7" },
     app: { workspace: { containerEl: container, activeLeaf: { view } } },
   };
@@ -114,7 +115,13 @@ async function testReadingContextMenu() {
     return menu;
   };
   const copied = [];
-  reading.doc.defaultView.navigator = { clipboard: { writeText: async (text) => copied.push(text) } };
+  let clipboardAccesses = 0;
+  reading.doc.defaultView.navigator = {
+    get clipboard() {
+      clipboardAccesses += 1;
+      return { writeText: async (text) => copied.push(text) };
+    },
+  };
   const translations = [];
   reading.popup.translate = async (lookup) => { translations.push(lookup); return { text: "它自身。" }; };
   reading.popup.start();
@@ -143,7 +150,9 @@ async function testReadingContextMenu() {
   assert.strictEqual(reading.popup.lookup.selection, "lui-même", "menu actions retain the selection even after focus or selection is lost");
   assert.strictEqual(reading.popup.lookup.context, context);
   assert.strictEqual(reading.popup.popupEl.ownerDocument, reading.doc);
+  assert.strictEqual(clipboardAccesses, 0, "opening a menu or looking up a word must not access the clipboard");
   await menus[0].items[2].click();
+  assert.strictEqual(clipboardAccesses, 1);
   assert.deepStrictEqual(copied, ["lui-même"], "the reading menu must preserve the Copy action");
   reading.popup.close();
   reading.plugin.app.workspace.iterateAllLeaves = (visit) => visit({ view: reading.view });

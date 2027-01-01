@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { vaultFolders } = require("./vault-folders");
 const { ProjectSyncEngine, DEFAULT_FREUD_ENDPOINT, DEFAULT_PROJECT_ENDPOINT, sha256, validateContentPath } = require("../src/project-sync");
 const { backupPathFor } = require("../src/project-sync/transactions");
 const { INDEX_PATH } = require("../src/freud-reading");
@@ -290,8 +291,9 @@ async function localVolumes() {
   assert.equal(storage.text(preface), content[preface], "old downloads are never deleted");
   assert.equal(storage.text(supplementPath), content[supplementPath]);
   assert.deepEqual(await engine.readCachedCatalog(), catalog);
-  const reader = { getMarkdownFiles: () => [...storage.files.keys()].map(path => ({ path })) };
+  const reader = vaultFolders(() => storage.files.keys());
   assert.equal(findFreudPath(reader, "gw-ed-01-0001", "original"), localPreface);
+  assert.equal(findFreudPath(reader, "gw-bib-01-0001", "original"), localBibliography);
   assert.equal(findFreudPath(reader, "freud-nb-01-0001", "original"), localSupplement);
   assert.equal((await engine.initializeSeminar(supplement)).added, 1);
   assert.equal(storage.text(glossary.replace(/^supplement/, "texts")), content[glossary]);

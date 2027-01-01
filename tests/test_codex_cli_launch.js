@@ -39,6 +39,7 @@ function processStub() {
     discoverCli: async (provider, options) => {
       assert.strictEqual(provider, 'codex');
       assert.strictEqual(options.readVersion, false);
+      assert.strictEqual(options.environment, undefined, 'resolve the launch environment only during discovery');
       return installation;
     },
     spawnProcess: (...args) => { calls.push(args); return processStub(); },

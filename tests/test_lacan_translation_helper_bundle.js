@@ -12,6 +12,10 @@ assert.ok(fs.existsSync(sourcePath), "plugin source entry should be kept under s
 const main = fs.readFileSync(mainPath, "utf8");
 assert.doesNotMatch(main, /node-diff3|diff3Merge|semanticBlocks|getConflictComparison\(|resolveConflict\(/,
   "read-only historical reports must not ship the retired merge engine");
+assert.doesNotMatch(main, /\.(?:hostname|userInfo|networkInterfaces)\s*\(/, "do not use the device identity for CLI path storage");
+assert.doesNotMatch(main, /\.(?:getMarkdownFiles|getAllLoadedFiles)\b/, "look up notes and lessons within their folders");
+assert.strictEqual((main.match(/\.vault\.getFiles\(\)/g) || []).length, 1, "only the PDF picker lists the entire vault");
+assert.doesNotMatch(main, /clipboard\??\.read(?:Text)?\b/, "never read the system clipboard");
 const source = fs.readFileSync(sourcePath, "utf8");
 const styles = fs.readFileSync(stylesPath, "utf8");
 const onloadStart = source.indexOf("async onload()");

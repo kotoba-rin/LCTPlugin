@@ -1,77 +1,99 @@
-const os = require("os");
 const { PROVIDER_DEFINITIONS, normalizeProvider } = require("./provider-settings");
 
+const STORAGE_KEY = "lacan-translation-helper:cli-paths";
 const isRecord = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
-const own = (record, key) => Object.prototype.hasOwnProperty.call(record, key);
 const pathText = (value) => typeof value === "string" ? value.trim() : "";
 
-const machineContext = ({
-  platform = process.platform,
-  hostname = os.hostname(),
-  homeDirectory = os.homedir(),
-} = {}) => ({ platform, homeDirectory, key: `${platform}:${hostname}` });
-
-const isWindowsAbsolute = (value) => /^[a-z]:[\\/]/i.test(value)
-  || /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(value);
-
-const legacyPath = (settings, provider, context) => {
-  const definition = PROVIDER_DEFINITIONS.find(({ id }) => id === provider);
-  const original = pathText(settings[definition.pathSetting]);
-  let candidate = original;
-  if (/^["']/.test(candidate)) {
-    if (candidate.length < 2 || candidate.at(-1) !== candidate[0]) return "";
-    candidate = candidate.slice(1, -1);
-  }
-  const windowsAbsolute = isWindowsAbsolute(candidate);
-  const tildePath = /^~[\\/].+/.test(candidate);
-  const compatible = context.platform === "win32"
-    ? windowsAbsolute || (tildePath && isWindowsAbsolute(String(context.homeDirectory)))
-    : !windowsAbsolute && (
-      candidate.startsWith("/") || /^~\/.+/.test(candidate)
-    );
-  return compatible ? original : "";
-};
-
-const requireSettings = (settings) => {
+// Keep the app and confirmed paths out of data.json, even during provider changes.
+// Obsidian scopes its local storage to this device and vault. Older versions
+// retain changes only for the lifetime of the current plugin settings.
+const sessions = new WeakMap();
+const sessionFor = (settings) => {
   if (!isRecord(settings)) throw new TypeError("Machine CLI settings must be an object.");
+  if (!sessions.has(settings)) sessions.set(settings, { paths: {}, platform: process.platform });
+  return sessions.get(settings);
 };
 
-// Once a machine map exists, legacy paths may have come from a synced device.
-// Only its initial migration may import those fields; a new host starts empty.
-const migrateMachineCliPaths = (settings, options = {}) => {
-  requireSettings(settings);
-  if (isRecord(settings.segmentAiCliPathsByMachine)) return settings;
-  const context = machineContext(options);
-  settings.segmentAiCliPathsByMachine = {
-    [context.key]: Object.fromEntries(PROVIDER_DEFINITIONS.map(({ id }) => [
-      id, legacyPath(settings, id, context),
-    ])),
-  };
+const bindLocalStorage = (session, app) => {
+  session.app = app;
+  session.persistent = false;
+  session.paths = {};
+  if (typeof app?.loadLocalStorage !== "function" || typeof app?.saveLocalStorage !== "function") return;
+  try {
+    const stored = app.loadLocalStorage(STORAGE_KEY);
+    if (stored != null && !isRecord(stored)) return;
+    for (const { id } of PROVIDER_DEFINITIONS) {
+      if (stored && Object.hasOwn(stored, id)) session.paths[id] = pathText(stored[id]);
+    }
+    session.persistent = true;
+  } catch {
+    // A failed read must never lead to overwriting unknown saved paths.
+    session.paths = {};
+  }
+};
+
+// Old synced paths cannot be attributed to this device without reading system
+// identity. Preserve them for explicit selection on each device, never execution.
+const migrateMachineCliPaths = (settings, { app, platform } = {}) => {
+  const session = sessionFor(settings);
+  if (platform) session.platform = platform;
+  if (app !== undefined && session.app !== app) bindLocalStorage(session, app);
+
+  const oldMap = settings.segmentAiCliPathsByMachine;
+  const machines = isRecord(oldMap) ? Object.values(oldMap).filter(isRecord) : [];
+  const previous = settings.segmentAiLegacyCliCandidates;
+  const candidates = {};
+  for (const { id, pathSetting } of PROVIDER_DEFINITIONS) {
+    const paths = [
+      ...(Array.isArray(previous?.[id]) ? previous[id] : []),
+      settings[pathSetting],
+      ...machines.map((paths) => paths[id]),
+    ].map(pathText).filter(Boolean);
+    if (paths.length) candidates[id] = [...new Set(paths)];
+    delete settings[pathSetting];
+  }
+  delete settings.segmentAiCliPathsByMachine;
+  if (Object.keys(candidates).length) settings.segmentAiLegacyCliCandidates = candidates;
+  else delete settings.segmentAiLegacyCliCandidates;
   return settings;
 };
 
-const getMachineCliPath = (settings, provider, options = {}) => {
-  requireSettings(settings);
-  const id = normalizeProvider(provider);
-  const context = machineContext(options);
-  const map = settings.segmentAiCliPathsByMachine;
-  if (!isRecord(map)) return legacyPath(settings, id, context);
-  const paths = own(map, context.key) && isRecord(map[context.key]) ? map[context.key] : {};
-  return own(paths, id) ? pathText(paths[id]) : "";
+const isCompatiblePath = (value, platform) => {
+  if (!value || /[\0\r\n]/.test(value)) return false;
+  let path = value;
+  if (/^["']/.test(path)) {
+    if (path.length < 2 || path.at(-1) !== path[0]) return false;
+    path = path.slice(1, -1);
+  }
+  const windowsAbsolute = /^[a-z]:[\\/]/i.test(path) || /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(path);
+  return platform === "win32"
+    ? windowsAbsolute || /^(?:~|%[^%\\/]+%)[\\/].+/.test(path)
+    : !windowsAbsolute && (path.startsWith("/") || /^~\/.+/.test(path));
 };
 
-const setMachineCliPath = (settings, provider, value, options = {}) => {
-  requireSettings(settings);
-  const id = normalizeProvider(provider);
-  const context = machineContext(options);
+const legacyCliPathCandidates = (settings, provider) => {
+  const { platform } = sessionFor(settings);
+  const paths = settings.segmentAiLegacyCliCandidates?.[normalizeProvider(provider)];
+  return Array.isArray(paths) ? paths.filter((path) => isCompatiblePath(pathText(path), platform)) : [];
+};
+
+const hasLocalCliStorage = (settings) => Boolean(sessionFor(settings).persistent);
+
+const getMachineCliPath = (settings, provider) => sessionFor(settings).paths[normalizeProvider(provider)] || "";
+
+const setMachineCliPath = (settings, provider, value) => {
+  const session = sessionFor(settings);
   const configuredPath = pathText(value);
-  migrateMachineCliPaths(settings, options);
-  const map = settings.segmentAiCliPathsByMachine;
-  if (!own(map, context.key) || !isRecord(map[context.key])) map[context.key] = {};
-  map[context.key][id] = configuredPath;
-  const definition = PROVIDER_DEFINITIONS.find((entry) => entry.id === id);
-  settings[definition.pathSetting] = configuredPath;
+  const paths = { ...session.paths, [normalizeProvider(provider)]: configuredPath };
+  try {
+    if (session.persistent) session.app.saveLocalStorage(STORAGE_KEY, paths);
+  } catch (error) {
+    throw new Error(`无法在本机保存 CLI 路径。请检查 Obsidian 的本地存储。${error?.message || ""}`);
+  }
+  session.paths = paths;
   return configuredPath;
 };
 
-module.exports = { getMachineCliPath, setMachineCliPath, migrateMachineCliPaths };
+module.exports = {
+  getMachineCliPath, setMachineCliPath, migrateMachineCliPaths, legacyCliPathCandidates, hasLocalCliStorage,
+};

@@ -57,6 +57,11 @@ const createRuntime = (provider, handler, options = {}) => {
 };
 
 const argValue = (call, flag) => call.args[call.args.indexOf(flag) + 1];
+function assertPrivateFile(file) {
+  if (process.platform === "win32") return;
+  assert.strictEqual(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+}
 const deepseekPolicy = (call) => {
   const patchPath = argValue(call, "--patch");
   const patch = JSON.parse(fs.readFileSync(patchPath, "utf8"));
@@ -70,6 +75,7 @@ async function testClaudeStreamAndResume() {
   let instructionsPath;
   const { runtime, calls } = createRuntime("claude", (child, call) => {
     instructionsPath = argValue(call, "--system-prompt-file");
+    assertPrivateFile(instructionsPath);
     assert.strictEqual(fs.readFileSync(instructionsPath, "utf8"), instructions);
     assert.strictEqual(child.input, prompt);
     assert.strictEqual(argValue(call, "--permission-mode"), "dontAsk");
@@ -111,6 +117,40 @@ async function testClaudeStreamAndResume() {
   assert.strictEqual(runtime.preflightMcpServers, undefined);
 }
 
+async function testDiscoveryWithoutLaunch() {
+  const calls = [];
+  const runtime = new CliAgentRuntime({
+    provider: "deepseek", vaultRoot: os.tmpdir(),
+    discoverCli: async (_provider, options) => { calls.push(options); return { path: process.execPath }; },
+    spawnProcess: () => assert.fail("listing CLI models should not start a session"),
+  });
+  assert.deepStrictEqual(await runtime.listModels(), []);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].environment, undefined);
+  assert.strictEqual(calls[0].probeOnly, true);
+  assert.strictEqual(calls[0].readVersion, false);
+}
+
+function testWindowsTermination() {
+  const calls = [];
+  const killer = new EventEmitter();
+  const runtime = new CliAgentRuntime({
+    provider: "claude", platform: "win32", vaultRoot: os.tmpdir(),
+    spawnProcess: (...args) => { calls.push(args); return killer; },
+  });
+  const signals = [];
+  runtime.terminateProcess({ pid: 123, kill(signal) { signals.push(signal); } }, "SIGKILL", "win32");
+  assert.strictEqual(calls.length, 1);
+  const [command, args, options] = calls[0];
+  assert.ok(path.win32.isAbsolute(command));
+  assert.strictEqual(command, path.win32.join(options.env.SystemRoot, "System32", "taskkill.exe"));
+  assert.deepStrictEqual(args, ["/PID", "123", "/T", "/F"]);
+  assert.strictEqual(options.shell, false);
+  assert.deepStrictEqual(options.env, { SystemRoot: options.env.SystemRoot, WINDIR: options.env.SystemRoot });
+  killer.emit("error", new Error("missing taskkill"));
+  assert.deepStrictEqual(signals, ["SIGKILL"]);
+}
+
 async function testOriginalModeHasNoToolsAndWindowsUsesArgv() {
   const { runtime, calls } = createRuntime("claude", (child, call) => {
     assert.strictEqual(argValue(call, "--tools"), "");
@@ -132,6 +172,7 @@ async function testDeepSeekPolicyAndLosslessFinal() {
   const { runtime, calls } = createRuntime("deepseek", (child, call) => {
     const overlay = deepseekPolicy(call);
     patchPath = overlay.patchPath;
+    for (const file of [patchPath, overlay.policy.name, overlay.policy.config.instructionsPath]) assertPrivateFile(file);
     patch = overlay.patch;
     assert.strictEqual(argValue(call, "--profile"), "headless");
     assert.strictEqual(argValue(call, "--permission-mode"), "read-only");
@@ -353,6 +394,8 @@ process.stdin.on('end', () => {
 }
 
 (async () => {
+  await testDiscoveryWithoutLaunch();
+  testWindowsTermination();
   await testClaudeStreamAndResume();
   await testOriginalModeHasNoToolsAndWindowsUsesArgv();
   await testDeepSeekPolicyAndLosslessFinal();

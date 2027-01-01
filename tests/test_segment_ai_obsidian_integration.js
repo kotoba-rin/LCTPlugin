@@ -1,4 +1,5 @@
 const assert = require("assert");
+const { vaultFolders } = require("./vault-folders");
 const Module = require("module");
 const path = require("path");
 
@@ -221,9 +222,7 @@ const run = async () => {
         getAbstractFileByPath(requestedPath) {
           return files.find((file) => file.path === requestedPath) || null;
         },
-        getMarkdownFiles() {
-          return files;
-        },
+        ...vaultFolders(() => files),
         async cachedRead(file) {
           return file.content;
         },
@@ -534,9 +533,7 @@ const run = async () => {
       },
       stopSegmentInterpretation() {},
       openSegmentSource() {},
-      getSegmentAiDiagnostics() {
-        return {};
-      },
+      copySegmentAiDiagnostics() {},
     };
     const workspaceView = new LacanInterpretationView({
       containerEl: {

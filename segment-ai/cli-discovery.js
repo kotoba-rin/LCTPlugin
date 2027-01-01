@@ -24,8 +24,27 @@ const normalizeProvider = (provider) => {
 };
 
 const environmentValue = (environment, name) => {
+  if (Object.hasOwn(environment, name)) return environment[name];
   const key = Object.keys(environment).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
   return key ? environment[key] : undefined;
+};
+
+// Version checks need runtime paths and locale, but no usernames, provider
+// credentials, proxy URLs or Node startup hooks. Actual launches keep the CLI's env.
+const PROBE_VARIABLES = new Set([
+  "PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+  "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "WINDIR", "COMSPEC",
+  "PROGRAMFILES", "PROGRAMFILES(X86)", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ",
+  "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "ELECTRON_RUN_AS_NODE",
+  "NVM_DIR", "NVM_BIN", "NVM_SYMLINK", "VOLTA_HOME", "ASDF_DATA_DIR", "PNPM_HOME", "NPM_CONFIG_PREFIX",
+  "CODEX_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME",
+]);
+const probeEnvironment = (source) => {
+  const result = {};
+  for (const name of Object.keys(source)) {
+    if (PROBE_VARIABLES.has(name.toUpperCase())) result[name] = source[name];
+  }
+  return result;
 };
 
 const unquote = (value) => value.replace(/^(["'])(.*)\1$/, "$2");
@@ -52,7 +71,8 @@ const fileExists = (candidate, fileSystem, executable = false, platform = proces
   }
 };
 
-const readDirectories = (directory, fileSystem) => {
+const readDirectories = (directory, fileSystem, paths) => {
+  if (!paths.isAbsolute(directory)) return [];
   try { return fileSystem.readdirSync(directory).filter((entry) => !entry.startsWith(".")); }
   catch (_error) { return []; }
 };
@@ -88,14 +108,14 @@ const commonDirectoriesFor = (home, environment, platform, fileSystem) => {
       join(local, "Programs", "nodejs"),
     );
     const runtimeRoot = join(local, "OpenAI", "Codex", "bin");
-    entries.push(...readDirectories(runtimeRoot, fileSystem).sort().reverse().map((version) => join(runtimeRoot, version)));
+    entries.push(...readDirectories(runtimeRoot, fileSystem, paths).sort().reverse().map((version) => join(runtimeRoot, version)));
   } else {
     entries.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/opt/local/bin", join(home, "Library", "pnpm"));
     const nvmVersions = join(environment.NVM_DIR || join(home, ".nvm"), "versions", "node");
-    entries.push(...readDirectories(nvmVersions, fileSystem).filter((version) => /^v\d/.test(version))
+    entries.push(...readDirectories(nvmVersions, fileSystem, paths).filter((version) => /^v\d/.test(version))
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).map((version) => join(nvmVersions, version, "bin")));
     const asdfVersions = join(environment.ASDF_DATA_DIR || join(home, ".asdf"), "installs", "nodejs");
-    entries.push(...readDirectories(asdfVersions, fileSystem).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    entries.push(...readDirectories(asdfVersions, fileSystem, paths).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
       .map((version) => join(asdfVersions, version, "bin")));
   }
   return uniquePaths(entries, platform);
@@ -124,9 +144,15 @@ const runProbe = (execFile, command, args, options, timeoutMs) => new Promise((r
   } catch (error) { finish(error); }
 });
 
+const readInstallerMetadata = (file, fileSystem) => {
+  const stat = fileSystem.statSync(file);
+  if (!stat.isFile() || stat.size > 1024 * 1024) return "";
+  return fileSystem.readFileSync(file, "utf8");
+};
+
 const packageEntry = (packageRoot, definition, fileSystem, paths) => {
   try {
-    const metadata = JSON.parse(fileSystem.readFileSync(paths.join(packageRoot, "package.json"), "utf8"));
+    const metadata = JSON.parse(readInstallerMetadata(paths.join(packageRoot, "package.json"), fileSystem));
     if (metadata.name !== definition.package) return null;
     const relative = typeof metadata.bin === "string" ? metadata.bin : metadata.bin?.[definition.binary];
     if (typeof relative !== "string") return null;
@@ -152,7 +178,7 @@ const nearbyPackageEntry = (directory, definition, fileSystem, paths) => {
 
 const windowsShimEntry = (candidate, fileSystem, paths) => {
   try {
-    const contents = fileSystem.readFileSync(candidate.replace(/\.ps1$/i, ".cmd"), "utf8");
+    const contents = readInstallerMetadata(candidate.replace(/\.ps1$/i, ".cmd"), fileSystem);
     for (const line of contents.split(/\r?\n/)) {
       // npm and pnpm shims invoke Node with a quoted entry and forward %*.
       const match = line.match(/"%(?:~dp0|dp0%)[\\/]?([^"\r\n]+\.(?:[cm]?js))"\s+%\*\s*$/i);
@@ -241,6 +267,7 @@ async function discoverCli(provider, options = {}) {
   const home = options.homeDirectory || (platform === "win32" ? environment.USERPROFILE || environment.HOME : environment.HOME || environment.USERPROFILE) || os.homedir();
   const fileSystem = options.fileSystem || fs;
   const execFile = options.execFile || defaultExecFile;
+  // Expand explicit %VAR% references without forwarding custom variables to a probe.
   const custom = normalizeConfiguredPath(options.configuredPath, home, platform, environment);
   if (custom && !paths.isAbsolute(custom)) throw new CliDiscoveryError("InvalidCliPath", `${definition.label} 路径必须是绝对路径。`);
   const inherited = uniquePaths(splitPath(environmentValue(environment, "PATH"), platform)
@@ -248,7 +275,10 @@ async function discoverCli(provider, options = {}) {
   const common = (options.commonDirectories || commonDirectoriesFor(home, environment, platform, fileSystem))
     .filter((entry) => paths.isAbsolute(entry));
   const directories = uniquePaths([...inherited, ...common], platform);
-  const context = { platform, paths, fileSystem, directories, environment };
+  const context = {
+    platform, paths, fileSystem, directories,
+    environment: options.probeOnly ? probeEnvironment(environment) : environment,
+  };
   function* candidatesFor(searchPaths, source) {
     const names = platform === "win32" ? [`${definition.binary}.exe`, `${definition.binary}.cmd`] : [definition.binary];
     for (const directory of searchPaths) {
@@ -284,7 +314,7 @@ async function discoverCli(provider, options = {}) {
     try {
       const invocation = buildCliInvocation(chosen, ["--version"]);
       const output = await runProbe(execFile, invocation.command, invocation.args,
-        { env: chosen.environment, windowsHide: true, cwd: home }, options.versionTimeoutMs || 3000);
+        { env: probeEnvironment(chosen.environment), windowsHide: true, cwd: home }, options.versionTimeoutMs || 3000);
       chosen.version = output.match(/(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)(?![\w.])/m)?.[1] || null;
     } catch (error) { chosen.versionError = error.code === "CliProbeTimeout" ? "版本检测超时" : "无法读取 CLI 版本"; }
   }

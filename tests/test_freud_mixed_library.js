@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { vaultFolders } = require("./vault-folders");
 const Module = require("node:module");
 const { INDEX_PATH, FREUD_VAULT, LACAN_VAULT, segmentUri } = require("../src/freud-reading");
 
@@ -44,8 +45,7 @@ async function setup(name) {
   };
   const vault = {
     getName: () => name,
-    getAllLoadedFiles: () => [...files.values()],
-    getMarkdownFiles: () => [...files.values()],
+    ...vaultFolders(() => files.values()),
     getAbstractFileByPath: path => path === volume ? { path } : files.get(path),
     cachedRead: async file => file.text,
     adapter: { exists: async path => path === INDEX_PATH, read: async () => index },

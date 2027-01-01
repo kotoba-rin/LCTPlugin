@@ -4,6 +4,8 @@ const {
   LACAN_BILINGUAL_VIEW_TYPE,
   LacanBilingualReadingView,
 } = require("./bilingual-reading-view");
+const { writeClipboardText } = require("./clipboard");
+const { childFolders, markdownFilesIn } = require("./vault-files");
 const { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, volumeLanguage, textParser, freudParser } = require("./bilingual-text");
 const freud = require("./freud-reading");
 const freudStudy = require("./freud-study");
@@ -59,11 +61,14 @@ const {
   getMachineCliPath,
   setMachineCliPath,
   migrateMachineCliPaths,
+  hasLocalCliStorage,
+  legacyCliPathCandidates,
 } = require("../segment-ai/machine-cli-settings");
 const {
   InterpretationWorkspaceController,
 } = require("../segment-ai/workspace-controller");
 const {
+  ACTIVE_STATUSES,
   InterpretationWorkspaceStore,
   normalizeMaxOpenSessions,
 } = require("../segment-ai/workspace-store");
@@ -133,9 +138,6 @@ const DEFAULT_SETTINGS = {
   pluginHttpProxyUrl: "",
   segmentAiEnabled: false,
   segmentAiProvider: "codex",
-  segmentAiCodexPath: "",
-  segmentAiClaudePath: "",
-  segmentAiDeepseekPath: "",
   segmentAiModel: "",
   segmentAiReasoningEffort: "",
   segmentAiPrompt: DEFAULT_INTERPRETATION_PROMPT,
@@ -306,7 +308,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       ? this.settings.segmentAiModelCatalogUpdatedAt
       : 0;
     normalizeProviderSettings(this.settings);
-    migrateMachineCliPaths(this.settings);
+    migrateMachineCliPaths(this.settings, { app: this.app });
     this.progressTimers = new Map();
     this.readingToolbarRenderTimer = null;
     this.syncInProgress = false;
@@ -846,7 +848,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const state = { status: "checking", configuredPath };
     this.segmentAiCliDetections[provider] = state;
     try {
-      const result = await discoverCli(provider, { configuredPath });
+      const result = await discoverCli(provider, { configuredPath, probeOnly: true });
       Object.assign(state, { status: "ready", path: result.path, version: result.version, source: result.source, versionError: result.versionError });
     } catch (error) {
       Object.assign(state, { status: "failed", message: error.message });
@@ -1163,25 +1165,43 @@ module.exports = class LacanTranslationHelper extends Plugin {
         conversation.id === this.segmentAiState.activeConversationId
       )
     );
+    const runtime = this.segmentAiRuntime?.getDiagnostics?.();
+    const status = activeConversation?.status;
+    const code = activeConversation?.error?.code || runtime?.lastErrorCode;
+    // Only share known state labels. Runtime metadata, paths and conversation
+    // identifiers may contain private data even when the response text is omitted.
+    const knownErrors = [
+      "CliNotFound", "InvalidCliPath", "CliLaunchFailed", "CliTurnFailed", "CliPolicyUnavailable",
+      "CodexNotFound", "CodexAuthRequired", "CapabilityIsolationFailed", "ReadOnlyBoundaryRejected",
+      "ModelDiscoveryFailed", "SkillDiscoveryFailed", "TurnFailed", "ApprovalRequested",
+      "AppServerExited", "AppServerIncompatible", "AppServerOutputLimit", "AppServerInputFailed",
+      "DeepSeekMissingCredential", "DeepSeekUnauthorized", "ThreadUnavailable", "TurnTimeout",
+      "TurnBusy", "TurnInterrupted", "ProcessStopUnconfirmed", "SegmentNotFound", "OriginalMissing",
+      "InvalidContext", "ContextChanged", "PromptChanged", "EmptyAgentResponse",
+    ];
     return {
-      pluginId: this.manifest?.id || "lacan-translation-helper",
+      pluginId: "lacan-translation-helper",
       pluginVersion: this.manifest?.version || "unknown",
       enabled: Boolean(this.settings.segmentAiEnabled),
       provider: normalizeProvider(this.settings.segmentAiProvider),
-      status: activeConversation?.status || "empty",
-      errorCode: activeConversation?.error?.code || null,
-      openConversationCount:
-        this.segmentAiState?.openConversationIds?.length || 0,
-      runningTurnCount: this.segmentAiState?.runningCount || 0,
-      segment: activeConversation
-        ? {
-            requestedId: activeConversation.requestedId,
-            primaryId: activeConversation.primaryId,
-            contextHash: activeConversation.contextHash,
-          }
-        : null,
-      runtime: this.segmentAiRuntime?.getDiagnostics?.() || null,
+      status: ACTIVE_STATUSES.has(status) || ["idle", "completed", "interrupted", "stale", "failed"].includes(status)
+        ? status : "empty",
+      errorCode: code ? (knownErrors.includes(code) ? code : "Unknown") : null,
+      openConversationCount: this.segmentAiState?.openConversationIds?.length || 0,
+      runningTurnCount: Number.isSafeInteger(this.segmentAiState?.runningCount) ? this.segmentAiState.runningCount : 0,
+      runtime: runtime ? {
+        initialized: Boolean(runtime.initialized),
+        authenticated: Boolean(runtime.authenticated),
+        disallowedCapabilitiesIsolated: Boolean(runtime.disallowedCapabilitiesIsolated),
+      } : null,
     };
+  }
+
+  copySegmentAiDiagnostics(win) {
+    return this.runWithNotice(async () => {
+      await writeClipboardText(JSON.stringify(this.getSegmentAiDiagnostics(), null, 2), win);
+      new Notice("已复制脱敏诊断。");
+    }, "复制诊断失败");
   }
 
   async openSegmentSource(sourcePath, segmentId) {
@@ -1812,10 +1832,17 @@ module.exports = class LacanTranslationHelper extends Plugin {
     new Notice("当前文件不是 texts/*/original 或 texts/*/translation 下的 Leçon 文件。");
   }
 
+  lessonFiles(role) {
+    const vault = this.app.vault;
+    return childFolders(vault, "texts").flatMap((volume) =>
+      markdownFilesIn(vault, volume.path + "/" + role, { recursive: false })
+    );
+  }
+
   async createMissingTranslationSkeletons(options = {}) {
     const files = Array.isArray(options.originalFiles)
       ? options.originalFiles
-      : this.app.vault.getMarkdownFiles();
+      : this.lessonFiles("original");
     const scopeLabel = options.scopeLabel
       ? String(options.scopeLabel)
       : "全部研讨班";
@@ -3835,21 +3862,9 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   findSeminarSlugForCode(seminarCode) {
-    const prefix = "texts/";
-    const seen = new Set();
-    for (const file of this.app.vault.getAllLoadedFiles()) {
-      const path = normalizePath(file.path || "");
-      if (!path.startsWith(prefix)) {
-        continue;
-      }
-      const slug = path.slice(prefix.length).split("/", 1)[0];
-      if (!slug || seen.has(slug)) {
-        continue;
-      }
-      seen.add(slug);
-      if (slug.split("-", 1)[0].toLowerCase() === seminarCode) {
-        return slug;
-      }
+    for (const folder of childFolders(this.app.vault, "texts")) {
+      const slug = folder.path.slice("texts/".length);
+      if (slug.split("-", 1)[0].toLowerCase() === seminarCode) return slug;
     }
     return "";
   }
@@ -4113,8 +4128,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
   }
 
   async updateAllTranslationProgress() {
-    const files = this.app.vault
-      .getMarkdownFiles()
+    const files = this.lessonFiles("translation")
       .filter((file) => this.isTranslationLessonPath(file.path));
 
     let updated = 0;
@@ -4713,12 +4727,10 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
             this.display();
           }
         });
-      })
-      .addButton((button) => button.setButtonText("重新检测").onClick(async () => {
-        button.setDisabled(true).setButtonText("检测中...");
-        await Promise.allSettled(PROVIDER_DEFINITIONS.map(({ id }) => plugin.discoverSegmentAiCli(id)));
-        this.display();
-      }));
+      });
+    if (!hasLocalCliStorage(plugin.settings)) {
+      containerEl.createEl("p", { text: "本机存储不可用，CLI 路径仅在本次会话保留。请检查 Obsidian 版本和本地存储。" });
+    }
 
     const sourceLabels = { custom: "自定义路径", path: "PATH", common: "常见安装目录", application: "应用内置" };
     for (const provider of PROVIDER_DEFINITIONS) {
@@ -4731,38 +4743,79 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
       const update = (state) => {
         status.textContent = state?.status === "ready"
           ? `${state.version || state.versionError || "已找到"} · ${sourceLabels[state.source] || "自动发现"}`
-          : state?.status === "failed" ? "未找到或无法启动" : "正在检测...";
-        status.setAttribute("data-status", state?.status || "checking");
+          : state?.status === "failed" ? "未找到或无法启动"
+          : state?.status === "checking" ? "正在检测…" : "未检测";
+        status.setAttribute("data-status", state?.status || "idle");
         resolvedPath.textContent = state?.status === "ready" ? state.path : state?.message || "";
       };
       let pathChangeTimer;
+      let pathInput;
+      const savePath = async () => {
+        clearTimeout(pathChangeTimer);
+        try {
+          await plugin.setSegmentAiCliPath(provider.id, pathInput.getValue());
+          return true;
+        } catch (error) {
+          new Notice(`保存 CLI 路径失败：${error.message}`);
+          return false;
+        }
+      };
       new Setting(card)
         .setClass("lacan-ai-setting-wide")
         .setName(`${provider.label} 路径`)
-        .setDesc("此电脑的可选 CLI 路径。留空自动检测 PATH、常见安装目录和应用内置入口；未找到时可填写绝对路径。支持 Windows 与 macOS。")
-        .addText((text) => text
-          .setPlaceholder(process.platform === "win32"
-            ? `C:\\Users\\用户名\\AppData\\Roaming\\npm\\${provider.id === "deepseek" ? "dsh" : provider.id}.cmd`
-            : provider.placeholder)
-          .setValue(plugin.getSegmentAiCliPath(provider.id))
-          .onChange((value) => {
-            clearTimeout(pathChangeTimer);
-            pathChangeTimer = setTimeout(async () => {
-              try {
-                await plugin.setSegmentAiCliPath(provider.id, value);
-                const state = await plugin.discoverSegmentAiCli(provider.id);
-                if (plugin.segmentAiCliDetections?.[provider.id] === state) update(state);
-              } catch (error) {
-                new Notice(`保存 CLI 路径失败：${error.message}`);
-              }
-            }, 500);
-          }));
+        .setDesc("请填写可信的 CLI 绝对路径。留空会在使用时自动查找。点击「检测」仅运行此工具的版本命令。")
+        .addText((text) => {
+          pathInput = text;
+          text
+            .setPlaceholder(process.platform === "win32"
+              ? `C:\\Users\\用户名\\AppData\\Roaming\\npm\\${provider.id === "deepseek" ? "dsh" : provider.id}.cmd`
+              : provider.placeholder)
+            .setValue(plugin.getSegmentAiCliPath(provider.id))
+            .onChange(() => {
+              clearTimeout(pathChangeTimer);
+              update(null);
+              pathChangeTimer = setTimeout(savePath, 500);
+            });
+        })
+        .addButton((button) => button.setButtonText("检测").onClick(async () => {
+          button.setDisabled(true);
+          try {
+            if (!await savePath()) return;
+            update({ status: "checking" });
+            const state = await plugin.discoverSegmentAiCli(provider.id);
+            if (plugin.segmentAiCliDetections?.[provider.id] === state &&
+                pathInput.getValue().trim() === state.configuredPath) update(state);
+          } finally {
+            button.setDisabled(false);
+          }
+        }));
       const detection = plugin.segmentAiCliDetections?.[provider.id];
-      update(detection);
-      if (!detection || detection.configuredPath !== plugin.getSegmentAiCliPath(provider.id)) {
-        void plugin.discoverSegmentAiCli(provider.id).then((state) => {
-          if (plugin.segmentAiCliDetections?.[provider.id] === state) update(state);
-        });
+      update(detection?.configuredPath === plugin.getSegmentAiCliPath(provider.id) ? detection : null);
+
+      const candidates = legacyCliPathCandidates(plugin.settings, provider.id);
+      if (candidates.length && !plugin.getSegmentAiCliPath(provider.id)) {
+        let chosenPath = "";
+        let confirm;
+        new Setting(card)
+          .setClass("lacan-ai-setting-wide")
+          .setName("旧版路径")
+          .setDesc("旧设置可能来自其他电脑。请确认所选路径在本机可信，再点击使用。")
+          .addDropdown((dropdown) => {
+            dropdown.addOption("", "选择旧路径…");
+            for (const path of candidates) dropdown.addOption(path, path);
+            dropdown.setValue("").onChange((value) => {
+              chosenPath = value;
+              confirm.setDisabled(!value);
+            });
+          })
+          .addButton((button) => {
+            confirm = button.setButtonText("使用所选路径").setDisabled(true).onClick(async () => {
+              if (!chosenPath) return;
+              pathInput.setValue(chosenPath);
+              update(null);
+              if (await savePath()) this.display();
+            });
+          });
       }
     }
   }
@@ -5066,11 +5119,12 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
         this.display();
       }));
     const diagnostics = this.plugin.getSegmentAiDiagnostics();
+    const userAgent = this.plugin.segmentAiRuntime?.getDiagnostics?.().userAgent;
     new Setting(containerEl)
       .setName("本地 Agent 诊断")
       .setDesc(
-        diagnostics.runtime?.userAgent
-          ? `${diagnostics.runtime.userAgent} · ${diagnostics.status}`
+        userAgent
+          ? `${userAgent} · ${diagnostics.status}`
           : `尚未启动 · ${diagnostics.status}`
       )
       .addButton((button) => {
@@ -5084,14 +5138,8 @@ class LacanTranslationHelperSettingTab extends PluginSettingTab {
       })
       .addButton((button) => {
         button
-          .setButtonText("复制诊断")
-          .onClick(async () => {
-            const text = JSON.stringify(this.plugin.getSegmentAiDiagnostics(), null, 2);
-            if (globalThis.navigator?.clipboard?.writeText) {
-              await globalThis.navigator.clipboard.writeText(text);
-              new Notice("已复制 AI 功能诊断。");
-            }
-          });
+          .setButtonText("复制脱敏诊断")
+          .onClick(() => this.plugin.copySegmentAiDiagnostics(containerEl.ownerDocument?.defaultView));
       });
   }
 }

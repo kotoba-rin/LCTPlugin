@@ -8,6 +8,7 @@ const {
   TFile,
   normalizePath,
 } = Obsidian;
+const { markdownFilesWithPrefix } = require("../src/vault-files");
 const { SegmentContextResolver } = require("./context-resolver");
 const { bilingualPaths } = require("../src/bilingual-text");
 
@@ -88,12 +89,8 @@ const createObsidianContextResolver = (app) => new SegmentContextResolver({
     }
     return app.vault.cachedRead(file);
   },
-  listMarkdownPaths: async (prefix) => {
-    const normalizedPrefix = normalizePath(prefix || "");
-    return app.vault.getMarkdownFiles()
-      .map((file) => normalizePath(file.path))
-      .filter((filePath) => filePath.startsWith(normalizedPrefix));
-  },
+  listMarkdownPaths: async (prefix, options) =>
+    markdownFilesWithPrefix(app.vault, prefix, options).map((file) => normalizePath(file.path)),
 });
 
 const analysisModeLabel = (value) => (
@@ -1535,16 +1532,9 @@ class LacanInterpretationView extends ItemView {
       cls: "lacan-ai-error-code",
       text: `错误代码：${error.code || "Unknown"}`,
     });
-    this.createButton(errorEl, "复制脱敏诊断", async () => {
-      const diagnostics = this.plugin.getSegmentAiDiagnostics();
-      const text = JSON.stringify(diagnostics, null, 2);
-      if (globalThis.navigator?.clipboard?.writeText) {
-        await globalThis.navigator.clipboard.writeText(text);
-        if (Notice) {
-          new Notice("已复制 AI 功能诊断。");
-        }
-      }
-    });
+    this.createButton(errorEl, "复制脱敏诊断", () =>
+      this.plugin.copySegmentAiDiagnostics(rootEl.ownerDocument?.defaultView)
+    );
   }
 
   renderFollowUp(rootEl) {

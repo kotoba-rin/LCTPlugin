@@ -2,6 +2,7 @@ const nodePath = require("path");
 const Obsidian = require("obsidian");
 const { isAssetPath } = require("./project-sync/catalog");
 
+const { markdownFilesIn } = require("./vault-files");
 const { isKnowledgePath } = require("./project-sync/validation");
 
 const knowledgeLinkParts = (raw) => {
@@ -80,7 +81,7 @@ class KnowledgeLibrary {
     const entries = new Map((plugin.projectCatalog?.knowledgeEntries || []).map((entry) => [entry.path, { ...entry }]));
     const elsewhere = new Set(Object.entries(plugin.projectCatalogs || {}).flatMap(([id, catalog]) =>
       id === plugin.projectCollection ? [] : (catalog?.knowledgeEntries || []).map(entry => entry.path)));
-    for (const file of plugin.app.vault.getMarkdownFiles?.() || []) {
+    for (const file of markdownFilesIn(plugin.app.vault, "知识库")) {
       if (!isKnowledgePath(file.path)) continue;
       const frontmatter = plugin.app.metadataCache?.getFileCache?.(file)?.frontmatter;
       if (frontmatter?.type !== "knowledge-card") continue;

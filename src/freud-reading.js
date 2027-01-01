@@ -1,5 +1,6 @@
 const { bilingualPaths, lessonParser, freudParser } = require("./bilingual-text");
 const { FREUD_ID } = require("./freud-parser");
+const { childFolders, markdownFilesIn } = require("./vault-files");
 
 const LACAN_ID = /^s\d+[a-z]?-\d{2}-\d{4}$/;
 const LACAN_VAULT = "Lacan-Chinese-Translation-Project";
@@ -116,19 +117,27 @@ function renderSeminarReferences(host, block, links, catalog) {
 
 // File names use volume and work numbers even when the translated title differs.
 // Look up one work, then verify the exact ID in its source before changing views.
-function findFreudWork(items, id, getPath) {
+function freudWorkTarget(id) {
   if (projectVault(id) !== FREUD_VAULT) return null;
   const [kind, volume, work] = id.split("-");
   const slug = (volume === "nb" ? "19" : kind === "gw" ? work : volume) + "_GW-";
   const file = kind === "gw"
     ? "GW-" + work + (volume === "bib" ? "-Bibliographische-Anmerkung.md" : "-Vorwort-der-Herausgeber.md")
     : work + "-";
+  const appendix = kind !== "gw" ? null
+    : volume === "bib" ? "appendices/bibliography/translation" : "appendices/translation";
+  return { slug, file, appendix, supplement: volume === "nb" };
+}
+
+function findFreudWork(items, target, getPath) {
+  if (!target) return null;
+  const { slug, file, appendix, supplement } = target;
   const candidates = items.filter(item => {
     const path = getPath(item);
     if (!path?.includes("/translation/" + file) || !bilingualPaths(path)?.isFreud) return false;
     if (path.startsWith("texts/")) return path.startsWith("texts/" + slug);
-    if (kind === "gw") return path.startsWith(volume === "bib" ? "appendices/bibliography/" : "appendices/translation/");
-    return volume === "nb" && path.startsWith("supplement/" + slug);
+    if (appendix) return path.startsWith(appendix + "/");
+    return supplement && path.startsWith("supplement/" + slug);
   });
   const local = candidates.filter(item => getPath(item).startsWith("texts/"));
   const matches = local.length ? local : candidates;
@@ -136,11 +145,20 @@ function findFreudWork(items, id, getPath) {
 }
 
 function findFreudLesson(catalog, id) {
-  return findFreudWork(catalog?.seminars?.flatMap((volume) => volume.lessons) || [], id, (lesson) => lesson.translationPath);
+  return findFreudWork(catalog?.seminars?.flatMap((volume) => volume.lessons) || [], freudWorkTarget(id), (lesson) => lesson.translationPath);
 }
 
 function findFreudPath(vault, id, language = "translation") {
-  const file = findFreudWork(vault.getMarkdownFiles(), id, (candidate) => candidate.path);
+  const target = freudWorkTarget(id);
+  if (!target) return null;
+  const translations = path => markdownFilesIn(vault, path, { recursive: false });
+  const volumeFiles = root => childFolders(vault, root)
+    .filter(folder => folder.path.startsWith(root + "/" + target.slug))
+    .flatMap(folder => translations(folder.path + "/translation"));
+  const candidates = volumeFiles("texts");
+  if (target.supplement) candidates.push(...volumeFiles("supplement"));
+  if (target.appendix) candidates.push(...translations(target.appendix));
+  const file = findFreudWork(candidates, target, (candidate) => candidate.path);
   if (!file) return null;
   const paths = bilingualPaths(file.path);
   return language === "original" ? paths.originalPath : paths.translationPath;

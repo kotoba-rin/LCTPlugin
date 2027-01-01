@@ -13,6 +13,7 @@ const serviceOptions = [];
 
 class Control {
   constructor() { this.inputEl = {}; this.buttonEl = { getBoundingClientRect: () => ({}) }; }
+  getValue() { return this.value; }
   setValue(value) { this.value = value; return this; }
   setPlaceholder() { return this; }
   setButtonText(text) { this.buttonText = text; return this; }
@@ -24,6 +25,7 @@ class Control {
 }
 class MockSetting {
   constructor() { this.controls = []; settingRows.push(this); }
+  setClass() { return this; }
   setName(name) { this.name = name; return this; }
   setDesc(description) { this.description = description; return this; }
   addControl(callback) { const control = new Control(); this.controls.push(control); callback(control); return this; }
@@ -93,6 +95,8 @@ async function run() {
   let settingTab;
   const plugin = Object.create(PluginClass.prototype);
   plugin.app = {
+    loadLocalStorage(key) { return key === "lacan-translation-helper:cli-paths" ? { codex: "/mock/codex" } : null; },
+    saveLocalStorage() {},
     secretStorage: { getSecret: (name) => name === "dictionary-secret" ? storedToken : "", setSecret() {} },
     vault: { on: () => ({}) },
     workspace: {
@@ -110,7 +114,8 @@ async function run() {
     frenchLookupAutoTranslate: false,
     frenchLookupSecretName: "dictionary-secret",
     frenchLookupWordbooks: [{ id: "7", name: "法语测试生词本" }, { id: 42, name: "invalid" }],
-    segmentAiCodexPath: "/mock/codex", segmentAiModel: "test-model", autoSyncOnStartup: false,
+    segmentAiModel: "test-model", autoSyncOnStartup: false,
+    segmentAiCliPathsByMachine: { "darwin:old-computer": { claude: "~/bin/claude" } },
   });
   plugin.saveData = async (data) => { settingsSaves.push(JSON.parse(JSON.stringify(data))); };
   plugin.addSettingTab = (tab) => { settingTab = tab; };
@@ -182,7 +187,7 @@ async function run() {
   const createdElements = [];
   const parentEl = {
     createEl(tag, options) { createdElements.push({ tag, ...options }); return this; },
-    createDiv() { return this; }, empty() {}, setAttribute() {}, addEventListener() {},
+    createSpan() { return this; }, createDiv() { return this; }, empty() {}, setAttribute() {}, addEventListener() {},
   };
   settingTab.containerEl = parentEl;
   settingTab.display();
@@ -262,6 +267,30 @@ async function run() {
   assert.strictEqual(plugin.getEudicToken(), temporaryToken);
   await plugin.saveSettings();
   assert.ok(!JSON.stringify(settingsSaves).includes(temporaryToken), "legacy fallback tokens must remain in memory, outside settings saves");
+
+  settingRows.length = 0;
+  const probes = [];
+  plugin.discoverSegmentAiCli = async (id) => {
+    const configuredPath = plugin.getSegmentAiCliPath(id);
+    probes.push([id, configuredPath]);
+    plugin.segmentAiCliDetections ||= {};
+    return plugin.segmentAiCliDetections[id] = { configuredPath, status: "ready", path: configuredPath };
+  };
+  settingTab.renderSegmentAiProviderSettings(parentEl);
+  assert.deepStrictEqual(probes, [], "rendering settings must not launch any tool");
+  const [choice, accept] = settingRows.find(row => row.name === "旧版路径").controls;
+  assert.ok(accept.disabled);
+  choice.change("~/bin/claude");
+  assert.strictEqual(plugin.getSegmentAiCliPath("claude"), "", "choosing a synced path requires confirmation");
+  await accept.click();
+  assert.strictEqual(plugin.getSegmentAiCliPath("claude"), "~/bin/claude");
+  assert.deepStrictEqual(probes, [], "saving a path should not launch the program");
+  const [pathInput, detect] = settingRows.find(row => row.name === "Claude Code 路径").controls;
+  pathInput.setValue("~/bin/new-claude").change();
+  await detect.click();
+  assert.deepStrictEqual(probes, [["claude", "~/bin/new-claude"]], "probe only the requested tool with the latest text");
+  assert.ok(!JSON.stringify(settingsSaves).includes("old-computer"));
+  assert.ok(!JSON.stringify(settingsSaves).includes("new-claude"));
 
   plugin.initializeFrenchLookup();
   assert.strictEqual(popups[0].destroyed, 1);

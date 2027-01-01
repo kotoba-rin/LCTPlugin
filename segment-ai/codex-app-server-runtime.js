@@ -52,7 +52,7 @@ class CodexAppServerRuntime {
     maxEarlyTurnEvents = 1000,
     maxEarlyTurnEventBytes = MAX_OUTPUT_BYTES,
     ephemeralThreads = false,
-    environment = process.env,
+    environment,
     discoverCli: discoverCliProcess = discoverCli,
   } = {}) {
     if (!path.isAbsolute(String(vaultRoot || ""))) {

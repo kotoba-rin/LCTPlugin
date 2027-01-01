@@ -67,11 +67,16 @@ async function run() {
   const upperCase = new MockTFile("sources/French.PDF");
   const markdown = new MockTFile("sources/reading.md");
   const state = setup([primary, duplicate, upperCase, markdown]);
+  let listings = 0;
+  const listFiles = state.plugin.app.vault.getFiles;
+  state.plugin.app.vault.getFiles = () => { listings += 1; return listFiles(); };
   registerPdfReading(state.plugin);
+  assert.strictEqual(listings, 0, "registering the PDF command must not enumerate the vault");
   assert.ok(state.commands.has("open-pdf-reading"));
   assert.strictEqual(state.ribbon.length, 1);
   assert.strictEqual(state.ribbon[0][1], "打开 PDF 阅读");
   state.ribbon[0][2]();
+  assert.strictEqual(listings, 1, "only opening the PDF picker needs a vault-wide file list");
   assert.ok(modals.at(-1).opened, "the ribbon opens the same searchable PDF picker");
   state.commands.get("open-pdf-reading").callback();
   const modal = modals.at(-1);

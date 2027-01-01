@@ -1,6 +1,6 @@
 # CLI 提供方与跨平台发现
 
-在插件设置「AI 功能 → CLI 工具」选择 Codex CLI、Claude Code 或 DeepSeek Harness。分段解读、原文解析和法语和德语语境翻译使用所选工具。插件沿用工具已有的登录／模型凭据，不保存 API 密钥，不替用户安装 CLI。
+在插件设置「AI 功能 → CLI 工具」选择 Codex CLI、Claude Code 或 DeepSeek Harness。分段解读、原文解析和法德语境翻译使用所选工具。插件沿用工具已有的登录／模型凭据，不保存 API 密钥，不替用户安装 CLI。
 
 ## 自动发现与路径
 
@@ -9,11 +9,11 @@
 1. 显式路径优先；路径无效时直接提示，不悄悄改用另一份安装。
 2. 查询 Obsidian 继承的 PATH，不启动登录 Shell，也不执行其启动脚本。
 3. 检查 Homebrew、用户 `.local/bin`、npm／pnpm、NVM、Volta、asdf 等常见安装目录，以及受支持的桌面应用内置入口。
-4. 单独执行有时限的 `--version`。检测不会发送模型请求。
+4. 只有点击工具旁的「检测」才会执行带超时限制的 `--version`。打开设置或编辑路径不会执行命令。检测只针对这一种工具，不发送模型请求。
 
 Windows 保留 `Path` 大小写，支持 `.exe`、npm `.cmd`、Node `.js/.cjs/.mjs` 入口及带空格的路径。npm 包装器解析为底层 Node 入口，提示词通过 stdin 传入，不拼进 `cmd.exe`。无法识别的自定义批处理会提示改选 `.exe` 或 Node 入口。macOS 支持 Homebrew、原生安装及 Codex／ChatGPT 应用内置 Codex。DeepSeek Desktop 的入口按其内置 Electron／Node 布局启动。
 
-自定义路径允许外层引号、`~/` 和 Windows `%APPDATA%` 等环境变量。路径以操作系统＋电脑名称为键保存；新电脑使用自动发现。首次迁移仅导入与当前操作系统兼容的旧路径。清空后恢复自动发现。
+自定义路径允许外层引号、`~/` 和 Windows `%APPDATA%` 等环境变量。自定义路径保存在 Obsidian 按库隔离的本机存储中。若存储不可用，路径仅在本次会话生效。升级时会从 `data.json` 中删除原先的主机名索引，旧路径按工具去重后保留为候选。旧路径可能来自其他电脑，也可能含用户名。请在「旧版路径」中核对本机入口，再点击「使用所选路径」。未确认或清空时使用自动发现。
 
 如果 CLI 安装位置仅由终端的 Shell 启动脚本加入 PATH，且不在常见安装目录中，请填写 CLI 入口的绝对路径。插件不会为自动检测读取登录 Shell 的 PATH。
 
@@ -35,7 +35,7 @@ Claude 与 DeepSeek 的临时回答缓存最多保留 5 个会话，回答文本
 
 ## DeepSeek API 认证
 
-设置页的“重新检测”只查找本机 `dsh` 并读取版本。若界面提示“未找到本地 DeepSeek Harness”，请先确认安装位置，必要时在设置中填写 `dsh` 的绝对路径。模型服务会在实际的解读或翻译请求中校验密钥。
+DeepSeek Harness 旁的「检测」只查找本机 `dsh` 并读取版本。若界面提示“未找到本地 DeepSeek Harness”，请先确认安装位置，必要时在设置中填写 `dsh` 的绝对路径。模型服务会在实际的解读或翻译请求中校验密钥。
 
 出厂的 headless profile 默认忽略 Harness 界面保存的 API Key。插件在每次运行时通过临时配置启用 Harness 的凭据存储，无需修改本机 profile。对于同名密钥（默认 `DEEPSEEK_API_KEY`），dsh 优先使用 Harness 中保存的值。缺少保存值时，依次检查 Obsidian 的进程环境、笔记库根目录的 `.env`、`$DSH_HOME/.env`（默认 `~/.dsh/.env`）。若仅在终端导出密钥，从桌面启动的 Obsidian 可能读取不到，可在 Harness 中保存该密钥。[上游 headless 认证说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/bundle/headless/README.md#credentials)
 
@@ -43,7 +43,7 @@ DeepSeek API 地址优先采用 headless profile 中配置的 `baseURL`。未指
 
 ## 只读与进程边界
 
-插件读取操作系统、主机名、主目录和环境变量，用于按电脑保存路径、发现安装位置和启动 CLI；电脑名称会明文保存在 `data.json` 的路径索引中。CLI 进程继承 Obsidian 的环境，以沿用已有登录、API、代理和证书配置。插件不把完整环境放入提示词或自身 HTTP 请求；第三方 CLI 如何读取和使用这些配置，仍由其自身决定。
+插件使用操作系统、主目录和安装位置等信息查找 CLI，不再通过主机名区分设备。版本检测仅传递运行所需的路径、语言等环境变量，不转发用户名、密钥、代理地址或 `NODE_OPTIONS`。实际运行 AI 时，CLI 继承 Obsidian 的环境，以沿用已有登录、API、代理和证书配置。插件不把完整环境放入提示词或自身 HTTP 请求。第三方 CLI 如何读取和使用这些配置，仍由其自身决定。
 
 插件以 `shell: false` 直接启动 CLI，不把提示词拼进 Shell 命令。Node.js `fs` 仍用于安装发现、同步路径检查、同步状态原子替换和私有临时文件，`child_process` 仍用于 CLI 启动、版本检测及进程停止，因此静态审核可能继续显示文件系统、系统身份和进程执行提示。这些 API 的用途限制与 AI 工具策略不等于操作系统沙箱；CLI 仍以 Obsidian 当前用户的身份运行。
 

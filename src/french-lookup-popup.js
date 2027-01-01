@@ -1,3 +1,4 @@
+const { writeClipboardText } = require("./clipboard");
 const { buildFrenchLookup, getFrenchWordAt } = require("./french-lookup-text");
 const { readPdfTextLayer } = require("./pdf-lookup-text");
 const { bilingualPaths, volumeLanguage } = require("./bilingual-text");
@@ -323,12 +324,11 @@ class FrenchLookupPopup {
       menu.addItem((item) => item.setTitle(title).setIcon(icon)
         .onClick(() => this.showLookup(selected.lookup, selected.rect, { mode, doc: selected.doc })));
     }
-    const clipboard = doc.defaultView?.navigator?.clipboard;
-    if (clipboard?.writeText) {
-      menu.addSeparator();
-      menu.addItem((item) => item.setTitle("复制").setIcon("copy")
-        .onClick(() => clipboard.writeText(copyText)));
-    }
+    menu.addSeparator();
+    menu.addItem((item) => item.setTitle("复制").setIcon("copy")
+      .onClick(() => this.plugin.runWithNotice(
+        () => writeClipboardText(copyText, doc.defaultView), "复制选区失败"
+      )));
     menu.showAtMouseEvent(event);
   }
 

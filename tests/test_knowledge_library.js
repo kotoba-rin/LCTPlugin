@@ -1,4 +1,5 @@
 const assert = require("assert");
+const { vaultFolders } = require("./vault-folders");
 const Module = require("module");
 
 const notices = [];
@@ -27,7 +28,7 @@ const make = () => {
     getCatalog: () => assert.fail("sync must reuse its exact catalog without another request"),
   };
   const plugin = { settings: {}, projectCatalog: catalog,
-    app: { vault: { getAbstractFileByPath: (path) => files.get(path), getMarkdownFiles: () => [...files.values()] },
+    app: { vault: { getAbstractFileByPath: (path) => files.get(path), ...vaultFolders(() => files.values()) },
       metadataCache: { getFileCache: (file) => ({ frontmatter: file.path === local.path ? { type: "knowledge-card", title: "私人词条", tags: ["领域/私人"] } : {} }) },
       workspace: { openLinkText: async (...args) => calls.push(["open", ...args]) } },
     runProjectLibraryTask: async (action, options) => { calls.push(["task", options]); return action(engine); },

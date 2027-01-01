@@ -1264,11 +1264,72 @@ ${appended.join("\n\n")}`;
   }
 });
 
+// src/clipboard.js
+var require_clipboard = __commonJS({
+  "src/clipboard.js"(exports2, module2) {
+    async function writeClipboardText2(text, win = globalThis) {
+      try {
+        await win.navigator.clipboard.writeText(text);
+      } catch {
+        throw new Error("无法写入剪贴板，请检查当前窗口的剪贴板权限。");
+      }
+    }
+    module2.exports = { writeClipboardText: writeClipboardText2 };
+  }
+});
+
+// src/vault-files.js
+var require_vault_files = __commonJS({
+  "src/vault-files.js"(exports2, module2) {
+    function folderChildren(vault, folderPath) {
+      const path = typeof folderPath === "string" ? folderPath.replace(/\/+$/, "") : "";
+      if (!path || path.includes("\\") || path.split("/").some((part) => !part || part === "." || part === "..")) return [];
+      const folder = vault.getFolderByPath ? vault.getFolderByPath(path) : vault.getAbstractFileByPath?.(path);
+      return Array.isArray(folder?.children) ? folder.children : [];
+    }
+    function childFolders2(vault, folderPath) {
+      return folderChildren(vault, folderPath).filter((child) => Array.isArray(child.children));
+    }
+    function collectMarkdown(children, recursive) {
+      const files = [];
+      function visit(entries) {
+        for (const child of entries) {
+          if (Array.isArray(child.children)) {
+            if (recursive) visit(child.children);
+          } else if (/\.md$/i.test(child.path)) {
+            files.push(child);
+          }
+        }
+      }
+      visit(children);
+      return files;
+    }
+    function markdownFilesIn2(vault, folderPath, { recursive = true } = {}) {
+      return collectMarkdown(folderChildren(vault, folderPath), recursive);
+    }
+    function markdownFilesWithPrefix(vault, prefix, { directChild } = {}) {
+      if (typeof prefix !== "string" || prefix.lastIndexOf("/") <= 0) return [];
+      const parent = prefix.slice(0, prefix.lastIndexOf("/"));
+      const matching = folderChildren(vault, parent).filter((child) => child.path.startsWith(prefix));
+      if (directChild) {
+        if (!/^[^/\\]+\.md$/i.test(directChild)) return [];
+        return matching.flatMap((folder) => {
+          const path = folder.path + "/" + directChild;
+          return folder.children?.filter((file) => file.path === path && !file.children) || [];
+        });
+      }
+      return collectMarkdown(matching, true);
+    }
+    module2.exports = { childFolders: childFolders2, markdownFilesIn: markdownFilesIn2, markdownFilesWithPrefix };
+  }
+});
+
 // src/freud-reading.js
 var require_freud_reading = __commonJS({
   "src/freud-reading.js"(exports2, module2) {
     var { bilingualPaths: bilingualPaths2, lessonParser, freudParser: freudParser2 } = require_bilingual_text();
     var { FREUD_ID } = require_freud_parser();
+    var { childFolders: childFolders2, markdownFilesIn: markdownFilesIn2 } = require_vault_files();
     var LACAN_ID = /^s\d+[a-z]?-\d{2}-\d{4}$/;
     var LACAN_VAULT = "Lacan-Chinese-Translation-Project";
     var FREUD_VAULT = "Freud-Chinese-Translation-Project";
@@ -1368,27 +1429,40 @@ var require_freud_reading = __commonJS({
       }
       return group;
     }
-    function findFreudWork(items, id, getPath) {
+    function freudWorkTarget(id) {
       if (projectVault(id) !== FREUD_VAULT) return null;
       const [kind, volume, work] = id.split("-");
       const slug = (volume === "nb" ? "19" : kind === "gw" ? work : volume) + "_GW-";
       const file = kind === "gw" ? "GW-" + work + (volume === "bib" ? "-Bibliographische-Anmerkung.md" : "-Vorwort-der-Herausgeber.md") : work + "-";
+      const appendix = kind !== "gw" ? null : volume === "bib" ? "appendices/bibliography/translation" : "appendices/translation";
+      return { slug, file, appendix, supplement: volume === "nb" };
+    }
+    function findFreudWork(items, target, getPath) {
+      if (!target) return null;
+      const { slug, file, appendix, supplement } = target;
       const candidates = items.filter((item) => {
         const path = getPath(item);
         if (!path?.includes("/translation/" + file) || !bilingualPaths2(path)?.isFreud) return false;
         if (path.startsWith("texts/")) return path.startsWith("texts/" + slug);
-        if (kind === "gw") return path.startsWith(volume === "bib" ? "appendices/bibliography/" : "appendices/translation/");
-        return volume === "nb" && path.startsWith("supplement/" + slug);
+        if (appendix) return path.startsWith(appendix + "/");
+        return supplement && path.startsWith("supplement/" + slug);
       });
       const local = candidates.filter((item) => getPath(item).startsWith("texts/"));
       const matches = local.length ? local : candidates;
       return matches.length === 1 ? matches[0] : null;
     }
     function findFreudLesson(catalog, id) {
-      return findFreudWork(catalog?.seminars?.flatMap((volume) => volume.lessons) || [], id, (lesson) => lesson.translationPath);
+      return findFreudWork(catalog?.seminars?.flatMap((volume) => volume.lessons) || [], freudWorkTarget(id), (lesson) => lesson.translationPath);
     }
     function findFreudPath(vault, id, language = "translation") {
-      const file = findFreudWork(vault.getMarkdownFiles(), id, (candidate) => candidate.path);
+      const target = freudWorkTarget(id);
+      if (!target) return null;
+      const translations = (path) => markdownFilesIn2(vault, path, { recursive: false });
+      const volumeFiles = (root) => childFolders2(vault, root).filter((folder) => folder.path.startsWith(root + "/" + target.slug)).flatMap((folder) => translations(folder.path + "/translation"));
+      const candidates = volumeFiles("texts");
+      if (target.supplement) candidates.push(...volumeFiles("supplement"));
+      if (target.appendix) candidates.push(...translations(target.appendix));
+      const file = findFreudWork(candidates, target, (candidate) => candidate.path);
       if (!file) return null;
       const paths = bilingualPaths2(file.path);
       return language === "original" ? paths.originalPath : paths.translationPath;
@@ -1608,7 +1682,7 @@ var require_freud_context = __commonJS({
     async function findVolumeGlossary(document2, listMarkdownPaths) {
       if (document2.glossaryPath) return document2.glossaryPath;
       const prefix = `texts/${document2.volume}_GW-`;
-      const candidates = (await listMarkdownPaths(prefix)).filter((path) => path.startsWith(prefix) && /^texts\/\d{2}_GW-[^/]+\/glossary\.md$/.test(path));
+      const candidates = (await listMarkdownPaths(prefix, { directChild: "glossary.md" })).filter((path) => path.startsWith(prefix) && /^texts\/\d{2}_GW-[^/]+\/glossary\.md$/.test(path));
       return candidates.length === 1 ? candidates[0] : null;
     }
     function freudNoteIndex(blocks) {
@@ -2602,6 +2676,7 @@ var require_pdf_lookup_text = __commonJS({
 // src/french-lookup-popup.js
 var require_french_lookup_popup = __commonJS({
   "src/french-lookup-popup.js"(exports2, module2) {
+    var { writeClipboardText: writeClipboardText2 } = require_clipboard();
     var { buildFrenchLookup: buildFrenchLookup2, getFrenchWordAt } = require_french_lookup_text();
     var { readPdfTextLayer } = require_pdf_lookup_text();
     var { bilingualPaths: bilingualPaths2, volumeLanguage: volumeLanguage2 } = require_bilingual_text();
@@ -2892,11 +2967,11 @@ var require_french_lookup_popup = __commonJS({
         ]) {
           menu.addItem((item) => item.setTitle(title).setIcon(icon).onClick(() => this.showLookup(selected.lookup, selected.rect, { mode, doc: selected.doc })));
         }
-        const clipboard = doc.defaultView?.navigator?.clipboard;
-        if (clipboard?.writeText) {
-          menu.addSeparator();
-          menu.addItem((item) => item.setTitle("复制").setIcon("copy").onClick(() => clipboard.writeText(copyText)));
-        }
+        menu.addSeparator();
+        menu.addItem((item) => item.setTitle("复制").setIcon("copy").onClick(() => this.plugin.runWithNotice(
+          () => writeClipboardText2(copyText, doc.defaultView),
+          "复制选区失败"
+        )));
         menu.showAtMouseEvent(event);
       }
       async lookupCurrentSelection(mode) {
@@ -5051,6 +5126,7 @@ var require_knowledge_library = __commonJS({
     var nodePath = require("path");
     var Obsidian2 = require("obsidian");
     var { isAssetPath } = require_catalog();
+    var { markdownFilesIn: markdownFilesIn2 } = require_vault_files();
     var { isKnowledgePath } = require_validation();
     var knowledgeLinkParts = (raw) => {
       if (typeof raw !== "string" || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(raw)) return null;
@@ -5129,7 +5205,7 @@ var require_knowledge_library = __commonJS({
         const plugin = this.plugin;
         const entries = new Map((plugin.projectCatalog?.knowledgeEntries || []).map((entry) => [entry.path, { ...entry }]));
         const elsewhere = new Set(Object.entries(plugin.projectCatalogs || {}).flatMap(([id, catalog]) => id === plugin.projectCollection ? [] : (catalog?.knowledgeEntries || []).map((entry) => entry.path)));
-        for (const file of plugin.app.vault.getMarkdownFiles?.() || []) {
+        for (const file of markdownFilesIn2(plugin.app.vault, "知识库")) {
           if (!isKnowledgePath(file.path)) continue;
           const frontmatter = plugin.app.metadataCache?.getFileCache?.(file)?.frontmatter;
           if (frontmatter?.type !== "knowledge-card") continue;
@@ -7139,8 +7215,55 @@ var require_cli_discovery = __commonJS({
       return id;
     };
     var environmentValue = (environment, name) => {
+      if (Object.hasOwn(environment, name)) return environment[name];
       const key = Object.keys(environment).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
       return key ? environment[key] : void 0;
+    };
+    var PROBE_VARIABLES = /* @__PURE__ */ new Set([
+      "PATH",
+      "PATHEXT",
+      "HOME",
+      "USERPROFILE",
+      "HOMEDRIVE",
+      "HOMEPATH",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "TEMP",
+      "TMP",
+      "TMPDIR",
+      "SYSTEMROOT",
+      "WINDIR",
+      "COMSPEC",
+      "PROGRAMFILES",
+      "PROGRAMFILES(X86)",
+      "LANG",
+      "LANGUAGE",
+      "LC_ALL",
+      "LC_CTYPE",
+      "LC_MESSAGES",
+      "TZ",
+      "XDG_CONFIG_HOME",
+      "XDG_CACHE_HOME",
+      "XDG_DATA_HOME",
+      "XDG_RUNTIME_DIR",
+      "ELECTRON_RUN_AS_NODE",
+      "NVM_DIR",
+      "NVM_BIN",
+      "NVM_SYMLINK",
+      "VOLTA_HOME",
+      "ASDF_DATA_DIR",
+      "PNPM_HOME",
+      "NPM_CONFIG_PREFIX",
+      "CODEX_HOME",
+      "CLAUDE_CONFIG_DIR",
+      "DSH_HOME"
+    ]);
+    var probeEnvironment = (source) => {
+      const result = {};
+      for (const name of Object.keys(source)) {
+        if (PROBE_VARIABLES.has(name.toUpperCase())) result[name] = source[name];
+      }
+      return result;
     };
     var unquote = (value) => value.replace(/^(["'])(.*)\1$/, "$2");
     var splitPath = (value, platform) => String(value || "").split(platform === "win32" ? ";" : ":").map((entry) => unquote(entry.trim())).filter(Boolean);
@@ -7163,7 +7286,8 @@ var require_cli_discovery = __commonJS({
         return false;
       }
     };
-    var readDirectories = (directory, fileSystem) => {
+    var readDirectories = (directory, fileSystem, paths) => {
+      if (!paths.isAbsolute(directory)) return [];
       try {
         return fileSystem.readdirSync(directory).filter((entry) => !entry.startsWith("."));
       } catch (_error) {
@@ -7206,13 +7330,13 @@ var require_cli_discovery = __commonJS({
           join(local, "Programs", "nodejs")
         );
         const runtimeRoot = join(local, "OpenAI", "Codex", "bin");
-        entries.push(...readDirectories(runtimeRoot, fileSystem).sort().reverse().map((version) => join(runtimeRoot, version)));
+        entries.push(...readDirectories(runtimeRoot, fileSystem, paths).sort().reverse().map((version) => join(runtimeRoot, version)));
       } else {
         entries.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/opt/local/bin", join(home, "Library", "pnpm"));
         const nvmVersions = join(environment.NVM_DIR || join(home, ".nvm"), "versions", "node");
-        entries.push(...readDirectories(nvmVersions, fileSystem).filter((version) => /^v\d/.test(version)).sort((a, b) => b.localeCompare(a, void 0, { numeric: true })).map((version) => join(nvmVersions, version, "bin")));
+        entries.push(...readDirectories(nvmVersions, fileSystem, paths).filter((version) => /^v\d/.test(version)).sort((a, b) => b.localeCompare(a, void 0, { numeric: true })).map((version) => join(nvmVersions, version, "bin")));
         const asdfVersions = join(environment.ASDF_DATA_DIR || join(home, ".asdf"), "installs", "nodejs");
-        entries.push(...readDirectories(asdfVersions, fileSystem).sort((a, b) => b.localeCompare(a, void 0, { numeric: true })).map((version) => join(asdfVersions, version, "bin")));
+        entries.push(...readDirectories(asdfVersions, fileSystem, paths).sort((a, b) => b.localeCompare(a, void 0, { numeric: true })).map((version) => join(asdfVersions, version, "bin")));
       }
       return uniquePaths(entries, platform);
     };
@@ -7249,9 +7373,14 @@ ${stderr}` : ""}`);
         finish(error);
       }
     });
+    var readInstallerMetadata = (file, fileSystem) => {
+      const stat = fileSystem.statSync(file);
+      if (!stat.isFile() || stat.size > 1024 * 1024) return "";
+      return fileSystem.readFileSync(file, "utf8");
+    };
     var packageEntry = (packageRoot, definition, fileSystem, paths) => {
       try {
-        const metadata = JSON.parse(fileSystem.readFileSync(paths.join(packageRoot, "package.json"), "utf8"));
+        const metadata = JSON.parse(readInstallerMetadata(paths.join(packageRoot, "package.json"), fileSystem));
         if (metadata.name !== definition.package) return null;
         const relative = typeof metadata.bin === "string" ? metadata.bin : metadata.bin?.[definition.binary];
         if (typeof relative !== "string") return null;
@@ -7277,7 +7406,7 @@ ${stderr}` : ""}`);
     };
     var windowsShimEntry = (candidate, fileSystem, paths) => {
       try {
-        const contents = fileSystem.readFileSync(candidate.replace(/\.ps1$/i, ".cmd"), "utf8");
+        const contents = readInstallerMetadata(candidate.replace(/\.ps1$/i, ".cmd"), fileSystem);
         for (const line of contents.split(/\r?\n/)) {
           const match = line.match(/"%(?:~dp0|dp0%)[\\/]?([^"\r\n]+\.(?:[cm]?js))"\s+%\*\s*$/i);
           if (match && /(?:node|%_prog%)/i.test(line.slice(0, match.index))) {
@@ -7370,7 +7499,13 @@ ${stderr}` : ""}`);
       const inherited = uniquePaths(splitPath(environmentValue(environment, "PATH"), platform).filter((entry) => paths.isAbsolute(entry)), platform);
       const common = (options.commonDirectories || commonDirectoriesFor(home, environment, platform, fileSystem)).filter((entry) => paths.isAbsolute(entry));
       const directories = uniquePaths([...inherited, ...common], platform);
-      const context = { platform, paths, fileSystem, directories, environment };
+      const context = {
+        platform,
+        paths,
+        fileSystem,
+        directories,
+        environment: options.probeOnly ? probeEnvironment(environment) : environment
+      };
       function* candidatesFor(searchPaths, source) {
         const names = platform === "win32" ? [`${definition.binary}.exe`, `${definition.binary}.cmd`] : [definition.binary];
         for (const directory of searchPaths) {
@@ -7411,7 +7546,7 @@ ${stderr}` : ""}`);
             execFile,
             invocation.command,
             invocation.args,
-            { env: chosen.environment, windowsHide: true, cwd: home },
+            { env: probeEnvironment(chosen.environment), windowsHide: true, cwd: home },
             options.versionTimeoutMs || 3e3
           );
           chosen.version = output.match(/(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)(?![\w.])/m)?.[1] || null;
@@ -7741,7 +7876,7 @@ var require_codex_app_server_runtime = __commonJS({
         maxEarlyTurnEvents = 1e3,
         maxEarlyTurnEventBytes = MAX_OUTPUT_BYTES,
         ephemeralThreads = false,
-        environment = process.env,
+        environment,
         discoverCli: discoverCliProcess = discoverCli2
       } = {}) {
         if (!path.isAbsolute(String(vaultRoot || ""))) {
@@ -8770,13 +8905,13 @@ export function apply(ctx, config) {
         cliPath = "",
         defaultModel = "",
         defaultReasoningEffort = "",
-        environment = process.env,
+        environment,
         platform = process.platform,
         spawnProcess = spawn,
         discoverCli: discover = discoverCli2,
         turnTimeoutMs = 10 * 60 * 1e3,
         stopTimeoutMs = 1500,
-        terminateProcess = terminateProcessTree
+        terminateProcess = (child, signal, osPlatform) => terminateProcessTree(child, signal, osPlatform, spawnProcess)
       } = {}) {
         if (!Object.hasOwn(PROVIDER_NAMES, provider) || !path.isAbsolute(String(vaultRoot || ""))) {
           throw new TypeError("CliAgentRuntime requires a supported provider and absolute vaultRoot.");
@@ -8809,12 +8944,13 @@ export function apply(ctx, config) {
           lastErrorCode: null
         };
       }
-      async ensureServer() {
+      async ensureServer({ probeOnly = false } = {}) {
         if (this.closed) throw this.error("RuntimeClosed", "本地 Agent 已关闭，请重新启用 AI 功能。");
         const cli = await this.discoverCli(this.provider, {
           configuredPath: this.configuredCliPath,
           environment: this.environment,
           platform: this.platform,
+          probeOnly,
           readVersion: false
         });
         this.diagnostics.cliPath = cli.path;
@@ -8824,7 +8960,7 @@ export function apply(ctx, config) {
         return cli;
       }
       async listModels() {
-        await this.ensureServer();
+        await this.ensureServer({ probeOnly: true });
         return [];
       }
       async listSkills() {
@@ -8975,7 +9111,7 @@ export function apply(ctx, config) {
           try {
             active.child = this.spawnProcess(invocation.command, invocation.args, {
               cwd: this.vaultRoot,
-              env: { ...environment },
+              env: environment || {},
               stdio: ["pipe", "pipe", "pipe"],
               windowsHide: true,
               shell: false,
@@ -9243,7 +9379,7 @@ export function apply(ctx, config) {
       try {
         await fs.chmod(directory, 448);
         const instructionsPath = path.join(directory, "instructions.txt");
-        await fs.writeFile(instructionsPath, baseInstructions || "你是只读翻译助手。不得创建、修改或删除文件。", { mode: 384 });
+        await fs.writeFile(instructionsPath, baseInstructions || "你是只读翻译助手。不得创建、修改或删除文件。", { flag: "wx", mode: 384 });
         if (provider === "claude") return { instructionsPath, dispose };
         const pluginPath = path.join(directory, "read-only-policy.mjs");
         const patchPath = path.join(directory, "invocation.patch.json");
@@ -9283,8 +9419,8 @@ export function apply(ctx, config) {
             config: { instructionsPath, allowedTools, nonce }
           }] }
         ];
-        await fs.writeFile(pluginPath, DEEPSEEK_POLICY_PLUGIN, { mode: 384 });
-        await fs.writeFile(patchPath, JSON.stringify(patch), { mode: 384 });
+        await fs.writeFile(pluginPath, DEEPSEEK_POLICY_PLUGIN, { flag: "wx", mode: 384 });
+        await fs.writeFile(patchPath, JSON.stringify(patch), { flag: "wx", mode: 384 });
         return { instructionsPath, patchPath, nonce, dispose };
       } catch (error) {
         await dispose();
@@ -9295,13 +9431,17 @@ export function apply(ctx, config) {
       if (typeof content === "string") return content;
       return (Array.isArray(content) ? content : []).filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text).join("");
     }
-    function terminateProcessTree(child, signal, platform) {
+    function terminateProcessTree(child, signal, platform, spawnProcess) {
       if (platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
         try {
-          const killer = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", ...signal === "SIGKILL" ? ["/F"] : []], {
+          const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+          if (!/^[a-z]:[\\/]/i.test(root)) return child.kill(signal);
+          const command = path.win32.join(root, "System32", "taskkill.exe");
+          const killer = spawnProcess(command, ["/PID", String(child.pid), "/T", ...signal === "SIGKILL" ? ["/F"] : []], {
             stdio: "ignore",
             windowsHide: true,
-            shell: false
+            shell: false,
+            env: { SystemRoot: root, WINDIR: root }
           });
           killer.on("error", () => {
             try {
@@ -9438,68 +9578,90 @@ var require_provider_settings = __commonJS({
 // segment-ai/machine-cli-settings.js
 var require_machine_cli_settings = __commonJS({
   "segment-ai/machine-cli-settings.js"(exports2, module2) {
-    var os = require("os");
     var { PROVIDER_DEFINITIONS: PROVIDER_DEFINITIONS2, normalizeProvider: normalizeProvider2 } = require_provider_settings();
+    var STORAGE_KEY = "lacan-translation-helper:cli-paths";
     var isRecord = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
-    var own = (record, key) => Object.prototype.hasOwnProperty.call(record, key);
     var pathText = (value) => typeof value === "string" ? value.trim() : "";
-    var machineContext = ({
-      platform = process.platform,
-      hostname = os.hostname(),
-      homeDirectory = os.homedir()
-    } = {}) => ({ platform, homeDirectory, key: `${platform}:${hostname}` });
-    var isWindowsAbsolute = (value) => /^[a-z]:[\\/]/i.test(value) || /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(value);
-    var legacyPath = (settings, provider, context) => {
-      const definition = PROVIDER_DEFINITIONS2.find(({ id }) => id === provider);
-      const original = pathText(settings[definition.pathSetting]);
-      let candidate = original;
-      if (/^["']/.test(candidate)) {
-        if (candidate.length < 2 || candidate.at(-1) !== candidate[0]) return "";
-        candidate = candidate.slice(1, -1);
-      }
-      const windowsAbsolute = isWindowsAbsolute(candidate);
-      const tildePath = /^~[\\/].+/.test(candidate);
-      const compatible = context.platform === "win32" ? windowsAbsolute || tildePath && isWindowsAbsolute(String(context.homeDirectory)) : !windowsAbsolute && (candidate.startsWith("/") || /^~\/.+/.test(candidate));
-      return compatible ? original : "";
-    };
-    var requireSettings = (settings) => {
+    var sessions = /* @__PURE__ */ new WeakMap();
+    var sessionFor = (settings) => {
       if (!isRecord(settings)) throw new TypeError("Machine CLI settings must be an object.");
+      if (!sessions.has(settings)) sessions.set(settings, { paths: {}, platform: process.platform });
+      return sessions.get(settings);
     };
-    var migrateMachineCliPaths2 = (settings, options = {}) => {
-      requireSettings(settings);
-      if (isRecord(settings.segmentAiCliPathsByMachine)) return settings;
-      const context = machineContext(options);
-      settings.segmentAiCliPathsByMachine = {
-        [context.key]: Object.fromEntries(PROVIDER_DEFINITIONS2.map(({ id }) => [
-          id,
-          legacyPath(settings, id, context)
-        ]))
-      };
+    var bindLocalStorage = (session, app) => {
+      session.app = app;
+      session.persistent = false;
+      session.paths = {};
+      if (typeof app?.loadLocalStorage !== "function" || typeof app?.saveLocalStorage !== "function") return;
+      try {
+        const stored = app.loadLocalStorage(STORAGE_KEY);
+        if (stored != null && !isRecord(stored)) return;
+        for (const { id } of PROVIDER_DEFINITIONS2) {
+          if (stored && Object.hasOwn(stored, id)) session.paths[id] = pathText(stored[id]);
+        }
+        session.persistent = true;
+      } catch {
+        session.paths = {};
+      }
+    };
+    var migrateMachineCliPaths2 = (settings, { app, platform } = {}) => {
+      const session = sessionFor(settings);
+      if (platform) session.platform = platform;
+      if (app !== void 0 && session.app !== app) bindLocalStorage(session, app);
+      const oldMap = settings.segmentAiCliPathsByMachine;
+      const machines = isRecord(oldMap) ? Object.values(oldMap).filter(isRecord) : [];
+      const previous = settings.segmentAiLegacyCliCandidates;
+      const candidates = {};
+      for (const { id, pathSetting } of PROVIDER_DEFINITIONS2) {
+        const paths = [
+          ...Array.isArray(previous?.[id]) ? previous[id] : [],
+          settings[pathSetting],
+          ...machines.map((paths2) => paths2[id])
+        ].map(pathText).filter(Boolean);
+        if (paths.length) candidates[id] = [...new Set(paths)];
+        delete settings[pathSetting];
+      }
+      delete settings.segmentAiCliPathsByMachine;
+      if (Object.keys(candidates).length) settings.segmentAiLegacyCliCandidates = candidates;
+      else delete settings.segmentAiLegacyCliCandidates;
       return settings;
     };
-    var getMachineCliPath2 = (settings, provider, options = {}) => {
-      requireSettings(settings);
-      const id = normalizeProvider2(provider);
-      const context = machineContext(options);
-      const map = settings.segmentAiCliPathsByMachine;
-      if (!isRecord(map)) return legacyPath(settings, id, context);
-      const paths = own(map, context.key) && isRecord(map[context.key]) ? map[context.key] : {};
-      return own(paths, id) ? pathText(paths[id]) : "";
+    var isCompatiblePath = (value, platform) => {
+      if (!value || /[\0\r\n]/.test(value)) return false;
+      let path = value;
+      if (/^["']/.test(path)) {
+        if (path.length < 2 || path.at(-1) !== path[0]) return false;
+        path = path.slice(1, -1);
+      }
+      const windowsAbsolute = /^[a-z]:[\\/]/i.test(path) || /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(path);
+      return platform === "win32" ? windowsAbsolute || /^(?:~|%[^%\\/]+%)[\\/].+/.test(path) : !windowsAbsolute && (path.startsWith("/") || /^~\/.+/.test(path));
     };
-    var setMachineCliPath2 = (settings, provider, value, options = {}) => {
-      requireSettings(settings);
-      const id = normalizeProvider2(provider);
-      const context = machineContext(options);
+    var legacyCliPathCandidates2 = (settings, provider) => {
+      const { platform } = sessionFor(settings);
+      const paths = settings.segmentAiLegacyCliCandidates?.[normalizeProvider2(provider)];
+      return Array.isArray(paths) ? paths.filter((path) => isCompatiblePath(pathText(path), platform)) : [];
+    };
+    var hasLocalCliStorage2 = (settings) => Boolean(sessionFor(settings).persistent);
+    var getMachineCliPath2 = (settings, provider) => sessionFor(settings).paths[normalizeProvider2(provider)] || "";
+    var setMachineCliPath2 = (settings, provider, value) => {
+      const session = sessionFor(settings);
       const configuredPath = pathText(value);
-      migrateMachineCliPaths2(settings, options);
-      const map = settings.segmentAiCliPathsByMachine;
-      if (!own(map, context.key) || !isRecord(map[context.key])) map[context.key] = {};
-      map[context.key][id] = configuredPath;
-      const definition = PROVIDER_DEFINITIONS2.find((entry) => entry.id === id);
-      settings[definition.pathSetting] = configuredPath;
+      const paths = { ...session.paths, [normalizeProvider2(provider)]: configuredPath };
+      try {
+        if (session.persistent) session.app.saveLocalStorage(STORAGE_KEY, paths);
+      } catch (error) {
+        throw new Error(`无法在本机保存 CLI 路径。请检查 Obsidian 的本地存储。${error?.message || ""}`);
+      }
+      session.paths = paths;
       return configuredPath;
     };
-    module2.exports = { getMachineCliPath: getMachineCliPath2, setMachineCliPath: setMachineCliPath2, migrateMachineCliPaths: migrateMachineCliPaths2 };
+    module2.exports = {
+      getMachineCliPath: getMachineCliPath2,
+      setMachineCliPath: setMachineCliPath2,
+      migrateMachineCliPaths: migrateMachineCliPaths2,
+      legacyCliPathCandidates: legacyCliPathCandidates2,
+      hasLocalCliStorage: hasLocalCliStorage2
+    };
   }
 });
 
@@ -9509,7 +9671,7 @@ var require_workspace_store = __commonJS({
     var { segmentKeyFor } = require_session_store();
     var { bilingualPaths: bilingualPaths2 } = require_bilingual_text();
     var { isFreudSupplementPath } = require_freud_context();
-    var ACTIVE_STATUSES = /* @__PURE__ */ new Set([
+    var ACTIVE_STATUSES2 = /* @__PURE__ */ new Set([
       "resolving",
       "starting",
       "searching",
@@ -9611,7 +9773,7 @@ ${note.markdown}`)
         const sourcePath = String(value.sourcePath || segmentKey.split("::")[0] || "");
         const paths = bilingualPaths2(sourcePath);
         const isOriginal = paths ? sourcePath === paths.originalPath : /\/original\//i.test(sourcePath);
-        const interruptedByRestart = ACTIVE_STATUSES.has(status);
+        const interruptedByRestart = ACTIVE_STATUSES2.has(status);
         if (interruptedByRestart) {
           for (const message of messages) {
             if (message.status === "pending") {
@@ -9665,7 +9827,7 @@ ${note.markdown}`)
           openConversationIds: [...this.openConversationIds],
           activeConversationId: this.activeConversationId,
           conversations: Array.from(this.conversations.values()).map((conversation) => clone(conversation)).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)),
-          runningCount: Array.from(this.conversations.values()).filter((conversation) => ACTIVE_STATUSES.has(conversation.status)).length
+          runningCount: Array.from(this.conversations.values()).filter((conversation) => ACTIVE_STATUSES2.has(conversation.status)).length
         };
       }
       serialize() {
@@ -9694,7 +9856,7 @@ ${note.markdown}`)
         if (requiredClosures <= 0) {
           return;
         }
-        const idleIds = this.openConversationIds.filter((id) => !ACTIVE_STATUSES.has(this.requireConversation(id).status)).slice(0, requiredClosures);
+        const idleIds = this.openConversationIds.filter((id) => !ACTIVE_STATUSES2.has(this.requireConversation(id).status)).slice(0, requiredClosures);
         if (idleIds.length < requiredClosures) {
           throw workspaceError(
             "OpenSessionLimit",
@@ -9783,7 +9945,7 @@ ${note.markdown}`)
       }
       close(id) {
         const conversation = this.requireConversation(id);
-        if (ACTIVE_STATUSES.has(conversation.status)) {
+        if (ACTIVE_STATUSES2.has(conversation.status)) {
           throw workspaceError(
             "ConversationRunning",
             "这个会话仍在生成，请先停止后再关闭。"
@@ -9800,7 +9962,7 @@ ${note.markdown}`)
       }
       delete(id) {
         const conversation = this.requireConversation(id);
-        if (ACTIVE_STATUSES.has(conversation.status)) {
+        if (ACTIVE_STATUSES2.has(conversation.status)) {
           throw workspaceError(
             "ConversationRunning",
             "正在生成的会话不能删除，请先停止。"
@@ -9975,7 +10137,7 @@ ${note.markdown}`)
       return error;
     };
     module2.exports = {
-      ACTIVE_STATUSES,
+      ACTIVE_STATUSES: ACTIVE_STATUSES2,
       freudSourceMetadata,
       InterpretationWorkspaceStore: InterpretationWorkspaceStore2,
       normalizeMaxOpenSessions: normalizeMaxOpenSessions2,
@@ -9990,7 +10152,7 @@ ${note.markdown}`)
 var require_workspace_controller = __commonJS({
   "segment-ai/workspace-controller.js"(exports2, module2) {
     var {
-      ACTIVE_STATUSES,
+      ACTIVE_STATUSES: ACTIVE_STATUSES2,
       freudSourceMetadata,
       normalizeProjectTranslations,
       workspaceError
@@ -10086,7 +10248,7 @@ var require_workspace_controller = __commonJS({
                   message: "当前文库的解读提示词已经变化，请重新解读以使用新提示词。"
                 };
               }
-              if (staleError && !ACTIVE_STATUSES.has(existing.status)) {
+              if (staleError && !ACTIVE_STATUSES2.has(existing.status)) {
                 this.store.update(existing.id, {
                   status: "stale",
                   error: staleError
@@ -10746,6 +10908,7 @@ var require_obsidian_integration = __commonJS({
       TFile: TFile2,
       normalizePath: normalizePath2
     } = Obsidian2;
+    var { markdownFilesWithPrefix } = require_vault_files();
     var { SegmentContextResolver } = require_context_resolver();
     var { bilingualPaths: bilingualPaths2 } = require_bilingual_text();
     var LACAN_INTERPRETATION_VIEW_TYPE2 = "lacan-segment-interpretation";
@@ -10803,10 +10966,7 @@ var require_obsidian_integration = __commonJS({
         }
         return app.vault.cachedRead(file);
       },
-      listMarkdownPaths: async (prefix) => {
-        const normalizedPrefix = normalizePath2(prefix || "");
-        return app.vault.getMarkdownFiles().map((file) => normalizePath2(file.path)).filter((filePath) => filePath.startsWith(normalizedPrefix));
-      }
+      listMarkdownPaths: async (prefix, options) => markdownFilesWithPrefix(app.vault, prefix, options).map((file) => normalizePath2(file.path))
     });
     var analysisModeLabel = (value) => value?.analysisMode === "original" ? "原文解析" : "AI 解读";
     var contextSourcePath = (context) => context?.analysisMode === "original" ? context.reference.originalPath : context?.reference?.translationPath;
@@ -12051,16 +12211,11 @@ var require_obsidian_integration = __commonJS({
           cls: "lacan-ai-error-code",
           text: `错误代码：${error.code || "Unknown"}`
         });
-        this.createButton(errorEl, "复制脱敏诊断", async () => {
-          const diagnostics = this.plugin.getSegmentAiDiagnostics();
-          const text = JSON.stringify(diagnostics, null, 2);
-          if (globalThis.navigator?.clipboard?.writeText) {
-            await globalThis.navigator.clipboard.writeText(text);
-            if (Notice2) {
-              new Notice2("已复制 AI 功能诊断。");
-            }
-          }
-        });
+        this.createButton(
+          errorEl,
+          "复制脱敏诊断",
+          () => this.plugin.copySegmentAiDiagnostics(rootEl.ownerDocument?.defaultView)
+        );
       }
       renderFollowUp(rootEl) {
         const formEl = rootEl.createDiv("lacan-ai-follow-up");
@@ -15633,6 +15788,8 @@ var {
   LACAN_BILINGUAL_VIEW_TYPE,
   LacanBilingualReadingView
 } = require_bilingual_reading_view();
+var { writeClipboardText } = require_clipboard();
+var { childFolders, markdownFilesIn } = require_vault_files();
 var { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, volumeLanguage, textParser, freudParser } = require_bilingual_text();
 var freud = require_freud_reading();
 var freudStudy = require_freud_study();
@@ -15687,12 +15844,15 @@ var {
 var {
   getMachineCliPath,
   setMachineCliPath,
-  migrateMachineCliPaths
+  migrateMachineCliPaths,
+  hasLocalCliStorage,
+  legacyCliPathCandidates
 } = require_machine_cli_settings();
 var {
   InterpretationWorkspaceController
 } = require_workspace_controller();
 var {
+  ACTIVE_STATUSES,
   InterpretationWorkspaceStore,
   normalizeMaxOpenSessions
 } = require_workspace_store();
@@ -15764,9 +15924,6 @@ var DEFAULT_SETTINGS = {
   pluginHttpProxyUrl: "",
   segmentAiEnabled: false,
   segmentAiProvider: "codex",
-  segmentAiCodexPath: "",
-  segmentAiClaudePath: "",
-  segmentAiDeepseekPath: "",
   segmentAiModel: "",
   segmentAiReasoningEffort: "",
   segmentAiPrompt: DEFAULT_INTERPRETATION_PROMPT,
@@ -15899,7 +16056,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       this.settings.segmentAiModelCatalogUpdatedAt
     ) ? this.settings.segmentAiModelCatalogUpdatedAt : 0;
     normalizeProviderSettings(this.settings);
-    migrateMachineCliPaths(this.settings);
+    migrateMachineCliPaths(this.settings, { app: this.app });
     this.progressTimers = /* @__PURE__ */ new Map();
     this.readingToolbarRenderTimer = null;
     this.syncInProgress = false;
@@ -16384,7 +16541,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const state = { status: "checking", configuredPath };
     this.segmentAiCliDetections[provider] = state;
     try {
-      const result = await discoverCli(provider, { configuredPath });
+      const result = await discoverCli(provider, { configuredPath, probeOnly: true });
       Object.assign(state, { status: "ready", path: result.path, version: result.version, source: result.source, versionError: result.versionError });
     } catch (error) {
       Object.assign(state, { status: "failed", message: error.message });
@@ -16666,22 +16823,62 @@ module.exports = class LacanTranslationHelper extends Plugin {
     const activeConversation = this.segmentAiState?.conversations?.find(
       (conversation) => conversation.id === this.segmentAiState.activeConversationId
     );
+    const runtime = this.segmentAiRuntime?.getDiagnostics?.();
+    const status = activeConversation?.status;
+    const code = activeConversation?.error?.code || runtime?.lastErrorCode;
+    const knownErrors = [
+      "CliNotFound",
+      "InvalidCliPath",
+      "CliLaunchFailed",
+      "CliTurnFailed",
+      "CliPolicyUnavailable",
+      "CodexNotFound",
+      "CodexAuthRequired",
+      "CapabilityIsolationFailed",
+      "ReadOnlyBoundaryRejected",
+      "ModelDiscoveryFailed",
+      "SkillDiscoveryFailed",
+      "TurnFailed",
+      "ApprovalRequested",
+      "AppServerExited",
+      "AppServerIncompatible",
+      "AppServerOutputLimit",
+      "AppServerInputFailed",
+      "DeepSeekMissingCredential",
+      "DeepSeekUnauthorized",
+      "ThreadUnavailable",
+      "TurnTimeout",
+      "TurnBusy",
+      "TurnInterrupted",
+      "ProcessStopUnconfirmed",
+      "SegmentNotFound",
+      "OriginalMissing",
+      "InvalidContext",
+      "ContextChanged",
+      "PromptChanged",
+      "EmptyAgentResponse"
+    ];
     return {
-      pluginId: this.manifest?.id || "lacan-translation-helper",
+      pluginId: "lacan-translation-helper",
       pluginVersion: this.manifest?.version || "unknown",
       enabled: Boolean(this.settings.segmentAiEnabled),
       provider: normalizeProvider(this.settings.segmentAiProvider),
-      status: activeConversation?.status || "empty",
-      errorCode: activeConversation?.error?.code || null,
+      status: ACTIVE_STATUSES.has(status) || ["idle", "completed", "interrupted", "stale", "failed"].includes(status) ? status : "empty",
+      errorCode: code ? knownErrors.includes(code) ? code : "Unknown" : null,
       openConversationCount: this.segmentAiState?.openConversationIds?.length || 0,
-      runningTurnCount: this.segmentAiState?.runningCount || 0,
-      segment: activeConversation ? {
-        requestedId: activeConversation.requestedId,
-        primaryId: activeConversation.primaryId,
-        contextHash: activeConversation.contextHash
-      } : null,
-      runtime: this.segmentAiRuntime?.getDiagnostics?.() || null
+      runningTurnCount: Number.isSafeInteger(this.segmentAiState?.runningCount) ? this.segmentAiState.runningCount : 0,
+      runtime: runtime ? {
+        initialized: Boolean(runtime.initialized),
+        authenticated: Boolean(runtime.authenticated),
+        disallowedCapabilitiesIsolated: Boolean(runtime.disallowedCapabilitiesIsolated)
+      } : null
     };
+  }
+  copySegmentAiDiagnostics(win) {
+    return this.runWithNotice(async () => {
+      await writeClipboardText(JSON.stringify(this.getSegmentAiDiagnostics(), null, 2), win);
+      new Notice("已复制脱敏诊断。");
+    }, "复制诊断失败");
   }
   async openSegmentSource(sourcePath, segmentId) {
     return this.openSegmentId(segmentId, sourcePath);
@@ -17220,8 +17417,14 @@ module.exports = class LacanTranslationHelper extends Plugin {
     }
     new Notice("当前文件不是 texts/*/original 或 texts/*/translation 下的 Leçon 文件。");
   }
+  lessonFiles(role) {
+    const vault = this.app.vault;
+    return childFolders(vault, "texts").flatMap(
+      (volume) => markdownFilesIn(vault, volume.path + "/" + role, { recursive: false })
+    );
+  }
   async createMissingTranslationSkeletons(options = {}) {
-    const files = Array.isArray(options.originalFiles) ? options.originalFiles : this.app.vault.getMarkdownFiles();
+    const files = Array.isArray(options.originalFiles) ? options.originalFiles : this.lessonFiles("original");
     const scopeLabel = options.scopeLabel ? String(options.scopeLabel) : "全部研讨班";
     const originalFiles = files.filter((file) => file instanceof TFile && this.isOriginalLessonPath(file.path)).sort((a, b) => a.path.localeCompare(b.path));
     if (originalFiles.length === 0) {
@@ -18983,21 +19186,9 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
     return file instanceof TFile ? file : null;
   }
   findSeminarSlugForCode(seminarCode) {
-    const prefix = "texts/";
-    const seen = /* @__PURE__ */ new Set();
-    for (const file of this.app.vault.getAllLoadedFiles()) {
-      const path = normalizePath(file.path || "");
-      if (!path.startsWith(prefix)) {
-        continue;
-      }
-      const slug = path.slice(prefix.length).split("/", 1)[0];
-      if (!slug || seen.has(slug)) {
-        continue;
-      }
-      seen.add(slug);
-      if (slug.split("-", 1)[0].toLowerCase() === seminarCode) {
-        return slug;
-      }
+    for (const folder of childFolders(this.app.vault, "texts")) {
+      const slug = folder.path.slice("texts/".length);
+      if (slug.split("-", 1)[0].toLowerCase() === seminarCode) return slug;
     }
     return "";
   }
@@ -19215,7 +19406,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
     return this.updateTranslationProgress(file);
   }
   async updateAllTranslationProgress() {
-    const files = this.app.vault.getMarkdownFiles().filter((file) => this.isTranslationLessonPath(file.path));
+    const files = this.lessonFiles("translation").filter((file) => this.isTranslationLessonPath(file.path));
     let updated = 0;
     for (const file of files) {
       const changed = await this.updateTranslationProgress(file);
@@ -19685,11 +19876,10 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
           this.display();
         }
       });
-    }).addButton((button) => button.setButtonText("重新检测").onClick(async () => {
-      button.setDisabled(true).setButtonText("检测中...");
-      await Promise.allSettled(PROVIDER_DEFINITIONS.map(({ id }) => plugin.discoverSegmentAiCli(id)));
-      this.display();
-    }));
+    });
+    if (!hasLocalCliStorage(plugin.settings)) {
+      containerEl.createEl("p", { text: "本机存储不可用，CLI 路径仅在本次会话保留。请检查 Obsidian 版本和本地存储。" });
+    }
     const sourceLabels = { custom: "自定义路径", path: "PATH", common: "常见安装目录", application: "应用内置" };
     for (const provider of PROVIDER_DEFINITIONS) {
       const card = containerEl.createEl("details", { cls: "lacan-ai-cli-card" });
@@ -19699,28 +19889,60 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
       const status = summary.createSpan({ cls: "lacan-ai-cli-status" });
       const resolvedPath = card.createEl("code", { cls: "lacan-ai-cli-resolved-path" });
       const update = (state) => {
-        status.textContent = state?.status === "ready" ? `${state.version || state.versionError || "已找到"} · ${sourceLabels[state.source] || "自动发现"}` : state?.status === "failed" ? "未找到或无法启动" : "正在检测...";
-        status.setAttribute("data-status", state?.status || "checking");
+        status.textContent = state?.status === "ready" ? `${state.version || state.versionError || "已找到"} · ${sourceLabels[state.source] || "自动发现"}` : state?.status === "failed" ? "未找到或无法启动" : state?.status === "checking" ? "正在检测…" : "未检测";
+        status.setAttribute("data-status", state?.status || "idle");
         resolvedPath.textContent = state?.status === "ready" ? state.path : state?.message || "";
       };
       let pathChangeTimer;
-      new Setting(card).setClass("lacan-ai-setting-wide").setName(`${provider.label} 路径`).setDesc("此电脑的可选 CLI 路径。留空自动检测 PATH、常见安装目录和应用内置入口；未找到时可填写绝对路径。支持 Windows 与 macOS。").addText((text) => text.setPlaceholder(process.platform === "win32" ? `C:\\Users\\用户名\\AppData\\Roaming\\npm\\${provider.id === "deepseek" ? "dsh" : provider.id}.cmd` : provider.placeholder).setValue(plugin.getSegmentAiCliPath(provider.id)).onChange((value) => {
+      let pathInput;
+      const savePath = async () => {
         clearTimeout(pathChangeTimer);
-        pathChangeTimer = setTimeout(async () => {
-          try {
-            await plugin.setSegmentAiCliPath(provider.id, value);
-            const state = await plugin.discoverSegmentAiCli(provider.id);
-            if (plugin.segmentAiCliDetections?.[provider.id] === state) update(state);
-          } catch (error) {
-            new Notice(`保存 CLI 路径失败：${error.message}`);
-          }
-        }, 500);
+        try {
+          await plugin.setSegmentAiCliPath(provider.id, pathInput.getValue());
+          return true;
+        } catch (error) {
+          new Notice(`保存 CLI 路径失败：${error.message}`);
+          return false;
+        }
+      };
+      new Setting(card).setClass("lacan-ai-setting-wide").setName(`${provider.label} 路径`).setDesc("请填写可信的 CLI 绝对路径。留空会在使用时自动查找。点击「检测」仅运行此工具的版本命令。").addText((text) => {
+        pathInput = text;
+        text.setPlaceholder(process.platform === "win32" ? `C:\\Users\\用户名\\AppData\\Roaming\\npm\\${provider.id === "deepseek" ? "dsh" : provider.id}.cmd` : provider.placeholder).setValue(plugin.getSegmentAiCliPath(provider.id)).onChange(() => {
+          clearTimeout(pathChangeTimer);
+          update(null);
+          pathChangeTimer = setTimeout(savePath, 500);
+        });
+      }).addButton((button) => button.setButtonText("检测").onClick(async () => {
+        button.setDisabled(true);
+        try {
+          if (!await savePath()) return;
+          update({ status: "checking" });
+          const state = await plugin.discoverSegmentAiCli(provider.id);
+          if (plugin.segmentAiCliDetections?.[provider.id] === state && pathInput.getValue().trim() === state.configuredPath) update(state);
+        } finally {
+          button.setDisabled(false);
+        }
       }));
       const detection = plugin.segmentAiCliDetections?.[provider.id];
-      update(detection);
-      if (!detection || detection.configuredPath !== plugin.getSegmentAiCliPath(provider.id)) {
-        void plugin.discoverSegmentAiCli(provider.id).then((state) => {
-          if (plugin.segmentAiCliDetections?.[provider.id] === state) update(state);
+      update(detection?.configuredPath === plugin.getSegmentAiCliPath(provider.id) ? detection : null);
+      const candidates = legacyCliPathCandidates(plugin.settings, provider.id);
+      if (candidates.length && !plugin.getSegmentAiCliPath(provider.id)) {
+        let chosenPath = "";
+        let confirm;
+        new Setting(card).setClass("lacan-ai-setting-wide").setName("旧版路径").setDesc("旧设置可能来自其他电脑。请确认所选路径在本机可信，再点击使用。").addDropdown((dropdown) => {
+          dropdown.addOption("", "选择旧路径…");
+          for (const path of candidates) dropdown.addOption(path, path);
+          dropdown.setValue("").onChange((value) => {
+            chosenPath = value;
+            confirm.setDisabled(!value);
+          });
+        }).addButton((button) => {
+          confirm = button.setButtonText("使用所选路径").setDisabled(true).onClick(async () => {
+            if (!chosenPath) return;
+            pathInput.setValue(chosenPath);
+            update(null);
+            if (await savePath()) this.display();
+          });
         });
       }
     }
@@ -19932,8 +20154,9 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
       this.display();
     }));
     const diagnostics = this.plugin.getSegmentAiDiagnostics();
+    const userAgent = this.plugin.segmentAiRuntime?.getDiagnostics?.().userAgent;
     new Setting(containerEl).setName("本地 Agent 诊断").setDesc(
-      diagnostics.runtime?.userAgent ? `${diagnostics.runtime.userAgent} · ${diagnostics.status}` : `尚未启动 · ${diagnostics.status}`
+      userAgent ? `${userAgent} · ${diagnostics.status}` : `尚未启动 · ${diagnostics.status}`
     ).addButton((button) => {
       button.setButtonText("应用配置并重启").onClick(async () => {
         await this.plugin.queueSegmentAiReset();
@@ -19941,13 +20164,7 @@ var LacanTranslationHelperSettingTab = class extends PluginSettingTab {
         this.display();
       });
     }).addButton((button) => {
-      button.setButtonText("复制诊断").onClick(async () => {
-        const text = JSON.stringify(this.plugin.getSegmentAiDiagnostics(), null, 2);
-        if (globalThis.navigator?.clipboard?.writeText) {
-          await globalThis.navigator.clipboard.writeText(text);
-          new Notice("已复制 AI 功能诊断。");
-        }
-      });
+      button.setButtonText("复制脱敏诊断").onClick(() => this.plugin.copySegmentAiDiagnostics(containerEl.ownerDocument?.defaultView));
     });
   }
 };
