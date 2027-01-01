@@ -4,6 +4,7 @@ const FREUD_ID = /^(?:freud-(?:\d{2}|nb)-\d{2}|gw-(?:ed|bib)-\d{2})-\d{4}$/;
 
 const LABELS = new Map([
   ["de", "德语原文"], ["fr", "法语原文"], ["en", "英语原文"], ["es", "西班牙语原文"],
+  ["it", "意大利语原文"], ["la", "拉丁语原文"], ["grc", "古希腊语原文"],
 ]);
 
 function header(source) {
@@ -103,7 +104,7 @@ class FreudParser extends SegmentParser {
       const head = /<!--\s*gw-note-head:\s*([\w.-]+)/i.exec(body);
       if (anchor) block.noteAnchor = anchor[1];
       if (head) block.noteHead = head[1];
-      // GW XIII, 19 switches to an English original for a single passage.
+      // A quotation or note continuation can differ from the language of the work.
       const language = /<!--\s*source-language:\s*([a-z]+)/i.exec(body)?.[1].toLowerCase();
       if (LABELS.has(language)) Object.assign(block, languageInfo(language));
       if (block === blocks[0]) {

@@ -37,7 +37,7 @@ async function verify(folder) {
   };
   const catalog = await engine.getCatalog();
   assert.deepEqual(await engine.readCachedCatalog(), catalog);
-  const languages = {};
+  const languages = {}, paragraphLanguages = {};
   const ids = new Set();
   let supplementPairs = 0, supplementSegments = 0;
   for (const volume of catalog.seminars) {
@@ -53,6 +53,17 @@ async function verify(folder) {
       assert(text?.isFreud, lesson.key);
       languages[text.originalLanguage] = (languages[text.originalLanguage] || 0) + 1;
       const { originals, translations } = text;
+      // Check explicit declarations independently so an unknown language
+      // cannot silently fall back to the chapter label in a future release.
+      const lines = text.originalText.split(/\r?\n/);
+      for (const block of originals) {
+        const raw = lines.slice(block.startLine, block.endLine + 1).join("\n");
+        const declared = /<!--\s*source-language:\s*([a-z]+)\s*-->/i.exec(raw)?.[1].toLowerCase();
+        assert.equal(block.originalLanguage, declared, block.primaryId);
+        if (declared) assert.ok(block.originalLabel, block.primaryId);
+        const code = declared || text.originalLanguage;
+        paragraphLanguages[code] = (paragraphLanguages[code] || 0) + 1;
+      }
       if (lesson.key.startsWith("supplement/")) {
         supplementPairs++;
         supplementSegments += translations.length;
@@ -88,7 +99,7 @@ async function verify(folder) {
   const full = await engine.sync();
   assert(full.usedArchive);
   assert.equal(full.added, catalog.files.length);
-  console.log(JSON.stringify({ version, volumes: catalog.seminars.length, works: catalog.lessonCount, languages,
+  console.log(JSON.stringify({ version, volumes: catalog.seminars.length, works: catalog.lessonCount, languages, paragraphLanguages,
     supplementPairs, supplementSegments, segments: ids.size, backlinks: backlinks.size, cards: knowledge.completedEntries, figures: figures.length, files: full.added }));
 }
 

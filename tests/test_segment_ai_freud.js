@@ -98,7 +98,10 @@ test("GW translation resolves real passage IDs, glossary and only the selected c
 test("GW original analysis preserves project annotations without scanning unrelated resources", async () => {
   const { resolver, reads, files } = fixture();
   const builder = new InterpretationPromptBuilder();
-  for (const [code, label] of [["de", "德语"], ["fr", "法语"], ["en", "英语"], ["es", "西班牙语"]]) {
+  for (const [code, label] of [
+    ["de", "德语"], ["fr", "法语"], ["en", "英语"], ["es", "西班牙语"],
+    ["it", "意大利语"], ["la", "拉丁语"], ["grc", "古希腊语"],
+  ]) {
     for (const path of [translation, original]) {
       files.set(path, files.get(path).replace(/source-language: \w+/, "source-language: " + code));
     }
@@ -121,7 +124,7 @@ test("GW original analysis preserves project annotations without scanning unrela
   }
   files.set(original, files.get(original).replace("Danach.", "<!-- source-language: en -->\nAfter."));
   assert.equal((await resolver.resolve(original, alias)).reference.originalLabel, "英语原文");
-  files.set(translation, files.get(translation).replace("source-language: es", "source-language: de"));
+  files.set(translation, files.get(translation).replace(/source-language: \w+/, "source-language: de"));
   await assert.rejects(resolver.resolve(original, alias), { code: "LanguageMismatch" });
   files.delete(translation);
   const isolated = await resolver.resolve(original, alias);

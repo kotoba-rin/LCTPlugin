@@ -1,7 +1,7 @@
 {
   "id": "lacan-translation-helper",
   "name": "Lacan Translation Helper",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "minAppVersion": "1.8.0",
   "description": "Read, edit and annotate Lacan and Freud in Chinese alongside the original texts, with cross-references and optional AI analysis.",
   "author": "Lacan Chinese Translation Project",

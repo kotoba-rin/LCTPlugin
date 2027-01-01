@@ -30,7 +30,10 @@ async function run() {
     files.set(originalPath, original);
     assert.equal(await readBilingualText(vault, paths), null);
     files.set(translationPath, translation);
-    for (const [code, label] of [["de", "德语原文"], ["fr", "法语原文"], ["en", "英语原文"], ["es", "西班牙语原文"]]) {
+    for (const [code, label] of [
+      ["de", "德语原文"], ["fr", "法语原文"], ["en", "英语原文"], ["es", "西班牙语原文"],
+      ["it", "意大利语原文"], ["la", "拉丁语原文"], ["grc", "古希腊语原文"],
+    ]) {
       original.content = "<!-- source-language: " + code + " -->\n" + marker + "Text";
       translation.content = "<!-- target-language: zh -->\n" + marker + "译文 ^" + id;
       const data = await readBilingualText(vault, paths);
@@ -41,10 +44,14 @@ async function run() {
       assert.equal(data.translations[0].markdown, "译文");
       assert.equal(data.translationText, translation.content);
     }
-    for (const metadata of ["source-language: de", "target-language: fr", "source_language: it"]) {
+    for (const metadata of ["source-language: de", "target-language: fr", "source_language: unknown"]) {
       translation.content = "<!-- " + metadata + " -->\n" + marker + "译文";
       assert.equal(await readBilingualText(vault, paths), null);
     }
+    original.content = "<!-- source-language: unknown -->\n" + marker + "Text";
+    translation.content = marker + "译文";
+    assert.equal(await readBilingualText(vault, paths), null);
+    original.content = marker + "Text";
     translation.content = "<!-- id: freud-nb-02-0002 -->\n另一篇";
     assert.equal(await readBilingualText(vault, paths), null);
     original.content = "Text";

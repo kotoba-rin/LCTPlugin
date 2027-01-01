@@ -204,7 +204,10 @@ var require_freud_parser = __commonJS({
       ["de", "德语原文"],
       ["fr", "法语原文"],
       ["en", "英语原文"],
-      ["es", "西班牙语原文"]
+      ["es", "西班牙语原文"],
+      ["it", "意大利语原文"],
+      ["la", "拉丁语原文"],
+      ["grc", "古希腊语原文"]
     ]);
     function header(source) {
       const marker = source.search(/<!--\s*ids?(?=[:\s])/i);

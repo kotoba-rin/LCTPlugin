@@ -200,6 +200,31 @@ async function testSupplement() {
   await view.onClose();
 }
 
+async function testParagraphLanguages() {
+  for (const sourcePath of [original, translation]) {
+    const { view, texts } = setup(1);
+    const source = texts.get(original)
+      .replace("Text[¹]", "<!-- source-language: it -->\nTesto[¹]")
+      .replace("> [1]", "<!-- source-language: la -->\n> [1]")
+      .replace("> Gullivers Reisen", "> <!-- source-language: grc -->\n> λόγος");
+    texts.set(original, source);
+    await view.setState({ sourcePath });
+    for (const [id, code, label] of [
+      [bodyId, "it", "意大利语原文"], [noteId, "la", "拉丁语原文"],
+      [continuation, "grc", "古希腊语原文"], [last, "en", "英语原文"],
+      ["freud-02-01-3000", "de", "德语原文"],
+    ]) {
+      const lane = view.freudLanes.original.get(id);
+      assert.equal(lane.getAttribute("lang"), code, id);
+      assert.ok(lane.textContent.startsWith(label), id);
+      const zh = view.freudLanes.translation.get(id);
+      assert.equal(zh.getAttribute("lang"), "zh");
+      assert.ok(zh.textContent.startsWith("中文译文"));
+    }
+    await view.onClose();
+  }
+}
+
 async function testNavigation() {
   const { view, backlinks, actions } = setup();
   root.hidden = true;
@@ -311,5 +336,5 @@ async function testLongVolume() {
   await reopened.onClose();
 }
 
-testNavigation().then(testSupplement).then(testLongVolume).then(() => console.log("Freud bilingual view tests passed"))
+testNavigation().then(testSupplement).then(testParagraphLanguages).then(testLongVolume).then(() => console.log("Freud bilingual view tests passed"))
   .catch((error) => { console.error(error); process.exitCode = 1; });
