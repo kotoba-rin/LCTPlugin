@@ -1058,8 +1058,8 @@ try {
       assert.strictEqual(headerEl.children.length, 2, "reading toolbar must mount before native view actions");
       assert.strictEqual(headerEl.children[1], actionsEl, "native view actions must be preserved");
       let mountedToolbar = headerEl.children[0];
-      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读", "段号定位"],
-        "seminars offer reading and cross-vault navigation without the legacy Fork selector");
+      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读"],
+        "only the bilingual reading menu appears in the seminar toolbar");
       const unrelatedFile = Object.assign(new MockTFile(), { path: "知识库/欲望.md", extension: "md" });
       toolbarPlugin.app.workspace.getActiveFile = () => unrelatedFile;
       toolbarPlugin.renderReadingToolbar();
@@ -1073,13 +1073,22 @@ try {
       toolbarPlugin.renderReadingToolbar();
       mountedToolbar = headerEl.children[0];
       assert.strictEqual(headerEl.children[1], actionsEl);
-      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读", "段号定位"]);
+      assert.deepStrictEqual(mountedToolbar.children.map((child) => child.textContent), ["双语阅读"]);
 
       const notesFile = Object.assign(new MockTFile(), { path: "texts/s7-l-ethique-de-la-psychanalyse/notes/s7-01.md", extension: "md" });
       headerEl.children = [actionsEl];
       toolbarPlugin.app.workspace.getActiveFile = () => notesFile;
       toolbarPlugin.renderReadingToolbar();
       assert.strictEqual(removedToolbars, 1, "notes must not mount an empty reading toolbar");
+      assert.deepStrictEqual(headerEl.children, [actionsEl]);
+
+      const supplement = Object.assign(new MockTFile(), {
+        path: "texts/19_GW-Nachtragsband_1885-1938/translation/01-Bericht-1886.md", extension: "md",
+      });
+      toolbarPlugin.app.workspace.getActiveFile = () => supplement;
+      toolbarPlugin.app.vault.getAbstractFileByPath = path => path === supplement.path ? supplement : null;
+      await toolbarPlugin.renderReadingToolbar();
+      assert.strictEqual(removedToolbars, 2, "a translation without an original has no toolbar actions");
       assert.deepStrictEqual(headerEl.children, [actionsEl]);
 
       const article = "texts/Écricts/translation/Article-30.md";

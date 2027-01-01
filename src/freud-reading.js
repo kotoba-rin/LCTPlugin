@@ -318,35 +318,9 @@ async function decorateFreudPreview(plugin, element, context) {
   }
 }
 
-function showSegmentDialog(plugin, Obsidian) {
-  const dialog = new Obsidian.Modal(plugin.app);
-  dialog.titleEl.setText("定位到分段 ID");
-  const { workspace } = plugin.app;
-  const active = workspace.activeLeaf?.view?.lessonPaths?.() || bilingualPaths(workspace.getActiveFile?.()?.path);
-  const freudExample = active ? active.isFreud : plugin.freudVault;
-  const input = dialog.contentEl.createEl("input", {
-    cls: "lct-segment-input", attr: { type: "text", placeholder: freudExample ? "freud-02-01-0295" : "s1-01-0005" },
-  });
-  const go = () => {
-    const value = input.value.trim().split("#").pop().replace(/^\^/, "").toLowerCase();
-    if (!FREUD_ID.test(value) && !LACAN_ID.test(value)) {
-      new Obsidian.Notice("请输入完整的分段 ID");
-      return;
-    }
-    void plugin.runWithNotice(() => plugin.openCrossReference(value), "定位分段失败");
-    dialog.close();
-  };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.isComposing) go();
-  });
-  dialog.contentEl.createEl("button", { text: "定位", cls: "mod-cta" }).addEventListener("click", go);
-  dialog.open();
-  input.focus();
-}
-
 module.exports = {
   FREUD_ID, LACAN_ID, FREUD_VAULT, LACAN_VAULT, INDEX_PATH, PROTOCOL, projectVault, segmentUri, protocolSegmentId, readBacklinks,
   renderBacklinks, openBilingualSegment, openFreudSegment, findFreudPath, findFreudLesson, freudLinkTarget,
-  decorateSeminarReferences, indexSeminarReferences, renderSeminarReferences, decorateFreudPreview, showSegmentDialog,
+  decorateSeminarReferences, indexSeminarReferences, renderSeminarReferences, decorateFreudPreview,
   previewIndex, paragraphKey,
 };

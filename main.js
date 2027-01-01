@@ -1541,32 +1541,6 @@ var require_freud_reading = __commonJS({
         if (details) hits[0].after(details);
       }
     }
-    function showSegmentDialog(plugin, Obsidian2) {
-      const dialog = new Obsidian2.Modal(plugin.app);
-      dialog.titleEl.setText("定位到分段 ID");
-      const { workspace } = plugin.app;
-      const active = workspace.activeLeaf?.view?.lessonPaths?.() || bilingualPaths2(workspace.getActiveFile?.()?.path);
-      const freudExample = active ? active.isFreud : plugin.freudVault;
-      const input = dialog.contentEl.createEl("input", {
-        cls: "lct-segment-input",
-        attr: { type: "text", placeholder: freudExample ? "freud-02-01-0295" : "s1-01-0005" }
-      });
-      const go = () => {
-        const value = input.value.trim().split("#").pop().replace(/^\^/, "").toLowerCase();
-        if (!FREUD_ID.test(value) && !LACAN_ID.test(value)) {
-          new Obsidian2.Notice("请输入完整的分段 ID");
-          return;
-        }
-        void plugin.runWithNotice(() => plugin.openCrossReference(value), "定位分段失败");
-        dialog.close();
-      };
-      input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.isComposing) go();
-      });
-      dialog.contentEl.createEl("button", { text: "定位", cls: "mod-cta" }).addEventListener("click", go);
-      dialog.open();
-      input.focus();
-    }
     module2.exports = {
       FREUD_ID,
       LACAN_ID,
@@ -1588,7 +1562,6 @@ var require_freud_reading = __commonJS({
       indexSeminarReferences,
       renderSeminarReferences,
       decorateFreudPreview,
-      showSegmentDialog,
       previewIndex,
       paragraphKey
     };
@@ -16594,11 +16567,6 @@ module.exports = class LacanTranslationHelper extends Plugin {
         "打开跨库段落失败"
       ));
     });
-    this.addCommand({
-      id: "go-to-segment-id",
-      name: "定位到分段 ID",
-      callback: () => freud.showSegmentDialog(this, Obsidian)
-    });
     this.registerMarkdownPostProcessor((element, context) => {
       if (element.closest?.(".cm-editor, .markdown-source-view")) return;
       const pair = bilingualPaths(context.sourcePath);
@@ -17768,8 +17736,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
       this.removeReadingToolbars();
       return;
     }
-    const translationOnly = paths.isFreud && file.path === paths.translationPath && !this.app.vault.getAbstractFileByPath(paths.originalPath);
-    if (!isBilingual && !paths.isLesson && !translationOnly) {
+    if (!isBilingual && !paths.isLesson) {
       const data = await readBilingualText(this.app.vault, paths, this.projectCollections).catch(() => null);
       if (request !== this.readingToolbarRequest || activeLeaf !== workspace.activeLeaf || file !== workspace.getActiveFile()) return;
       if (!data) {
@@ -17785,7 +17752,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
     if (!toolbarMount) {
       return;
     }
-    const toolbarSignature = [isBilingual, !!translationOnly, normalizePath(file.path)].join(":");
+    const toolbarSignature = [isBilingual, normalizePath(file.path)].join(":");
     let toolbarEl = view.containerEl.querySelector(".lacan-compare-toolbar");
     if (!toolbarEl) {
       toolbarEl = document.createElement("div");
@@ -17795,7 +17762,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
     toolbarEl.classList.toggle("is-content-fallback", toolbarMount.location === "content");
     toolbarMount.hostEl.insertBefore(toolbarEl, toolbarMount.beforeEl);
     if (toolbarEl.dataset.toolbarSignature !== toolbarSignature) {
-      this.renderReadingToolbarContent(toolbarEl, file.path, view.leaf, translationOnly);
+      this.renderReadingToolbarContent(toolbarEl, file.path, view.leaf);
       toolbarEl.dataset.toolbarSignature = toolbarSignature;
     }
   }
@@ -17819,22 +17786,15 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
       location: "content"
     };
   }
-  renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf, translationOnly = false) {
+  renderReadingToolbarContent(toolbarEl, sourcePath, sourceLeaf) {
     toolbarEl.empty();
     const pair = bilingualPaths(sourcePath);
     if (pair) {
-      const addJump = () => {
-        const jump = toolbarEl.createEl("button", { cls: "lacan-compare-button lct-go-to", text: "段号定位" });
-        jump.type = "button";
-        jump.addEventListener("click", () => freud.showSegmentDialog(this, Obsidian));
-      };
-      if (translationOnly) return addJump();
       const bilingualButton = toolbarEl.createEl("button", {
         cls: "lacan-compare-button lacan-bilingual-button",
         text: "双语阅读"
       });
       bilingualButton.type = "button";
-      if (pair.isFreud || pair.isLesson) addJump();
       const isBilingual = sourceLeaf?.view?.getViewType?.() === LACAN_BILINGUAL_VIEW_TYPE;
       const language = pair.isFreud ? "" : volumeLanguage(sourcePath, this.projectCollections) === "de" ? "德语" : "法语";
       bilingualButton.setAttribute("aria-label", isBilingual ? `双语阅读：切换为中文或${language || "原文"}` : `双语阅读：${language}原文在上，中文翻译在下`);

@@ -57,7 +57,9 @@ async function setup(name) {
     getLeavesOfType: () => [],
   };
   plugin.app = { workspace, vault };
-  plugin.registerEvent = plugin.addCommand = () => {};
+  plugin.registerEvent = () => {};
+  plugin.addCommand = ({ id }) => assert.notEqual(id, "go-to-segment-id",
+    "cross-reference navigation does not need a manual segment ID command");
   plugin.registerMarkdownPostProcessor = handler => { events.preview = handler; };
   plugin.runWithNotice = action => pending = action();
   plugin.offerSegmentDownload = (id, language) => actions.push({ id, language });
