@@ -7,6 +7,11 @@ const DEFAULT_FREUD_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/freud";
 const DEFAULT_PROJECT_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/lacanseminar";
 const OLD_ROUTE = /^https?:\/\/(?:www\.)?kotoba-rin\.com\/wp-json\/lctp\/v1\/project\/?(?:[?#].*)?$/i;
 const isProjectId = id => typeof id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(id) && !Object.hasOwn(Object.prototype, id);
+const PROJECT_GLOSSARIES = new Map([
+  ["lacan", "术语表/研讨班与拉康选集完整术语表.csv"],
+  ["freud", "术语表/弗洛伊德全集术语表.csv"],
+]);
+const isGlossaryCsv = path => typeof path === "string" && /^术语表\/[^/]+\.csv$/i.test(path);
 const CONTENT_ROOTS = new Set(["texts", "知识库", "术语表", "assets"]);
 const ROOT_FILES = new Set(["README.md", "LICENSE", "LICENSE.md", "NOTICE.md"]);
 const EXTENSIONS = new Set(["md", "jpeg", "jpg", "png", "gif", "svg", "webp", "avif", "bmp", "tif", "tiff", "emf", "wmf", "pdf", "csv", "txt"]);
@@ -50,6 +55,9 @@ const validateContentPath = (value, collection = "lacan") => {
     }
   }
   if (parts.length === 1 && ROOT_FILES.has(value)) return value;
+  // State and recovery journals may still reference a former glossary after
+  // a project changes its configuration. Selection is checked by the engine.
+  if (isGlossaryCsv(value) && isProjectId(collection)) return value;
   const allowed = collection === "freud" ? isFreudPath(value)
     : collection !== "lacan" ? isProjectId(collection) && (
       /^texts\/(?!\d{2}_GW-|s\d+[a-z]?(?:-|\/))[^/]+\/(?:(?:original|translation)\/[^/]+\.md|glossary\.md)$/i.test(value)
@@ -60,6 +68,18 @@ const validateContentPath = (value, collection = "lacan") => {
     throw new Error(`同步清单包含未授权文件：${value}`);
   }
   return value;
+};
+// Never infer a project-wide glossary from the first CSV or from a volume.
+const projectGlossaryPath = (collection, configuredPath) => {
+  const path = configuredPath ?? PROJECT_GLOSSARIES.get(collection);
+  if (path == null) return null;
+  if (!isGlossaryCsv(path) || /(?:备份|副本|(?:^|[ ._/-])(?:bak|backup|copy|old)(?=[ ._-])|~\.csv$)/i.test(path)) {
+    throw new Error("项目术语表必须是术语表目录下的单个 CSV 文件。");
+  }
+  for (const [owner, reserved] of PROJECT_GLOSSARIES) {
+    if (owner !== collection && reserved.toLowerCase() === path.toLowerCase()) throw new Error("术语表属于其他项目。");
+  }
+  return validateContentPath(path, collection);
 };
 const validateUrl = (value, endpointUrl) => {
   if (typeof value !== "string" || !value.trim()) throw new Error("缺少文库下载地址。");
@@ -144,4 +164,4 @@ const validateManifest = (value, latest, endpointUrl, collection = "lacan") => {
   return { ...value, files, total_size: total, ...(knowledgeEntries === undefined ? {} : { knowledge_entries: knowledgeEntries }) };
 };
 
-module.exports = { OLD_ROUTE, isProjectId, DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
+module.exports = { projectGlossaryPath, isGlossaryCsv, OLD_ROUTE, isProjectId, DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };

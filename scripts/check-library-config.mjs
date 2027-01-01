@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { CATALOG_URL, OLD_ROUTE, parseLibraryConfig } from "../src/library-config.js";
 import { ProjectSyncEngine } from "../src/project-sync/engine.js";
+import { parseGlossaryCsv } from "../src/project-glossary.js";
 import { buildCatalog } from "../src/project-sync/catalog.js";
 import { validateUrl } from "../src/project-sync/validation.js";
 import { verifyFile } from "../src/project-sync/downloads.js";
@@ -62,6 +63,11 @@ async function inspectProject(project) {
     for (const { file } of volume.texts) checkPair(`texts/${volume.slug}/translation/${file}`);
   }
   console.log(`${project.label} · ${latest.version} · ${volumes.size} 卷 · ${lessons.size} 篇`);
+  if (project.glossaryPath) {
+    if (!catalog.glossaryPath) throw new Error("发布清单缺少项目术语表 · " + project.glossaryPath);
+    const entries = parseGlossaryCsv(await readPublishedFile(files.get(catalog.glossaryPath)));
+    console.log(`项目术语表 · ${catalog.glossaryPath} · ${entries.length} 个词目`);
+  }
   return { catalog, files, checkPair };
 }
 

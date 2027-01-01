@@ -75,6 +75,15 @@
 
 版本接口按[快照协议](content-snapshot-protocol.md#最新版本接口)提供 `schema_version`、`version`、`manifest_url`、`manifest_sha256` 和 `file_count`。文件清单顶层的 `collection` 必须等于项目编号，例如 `letters`。每篇在清单内需要同一卷的原文和译文，示例所需路径为 `texts/letters-1895/original/Briefe.md` 和 `texts/letters-1895/translation/Briefe.md`。插件跳过未发布的配对，`--online` 会指出这些缺项。
 
+## 指定项目术语表
+
+项目对象可添加 `glossaryPath` 字段，值为项目发布清单内的单个 CSV 路径，例如 `"glossaryPath": "术语表/书信术语表.csv"`。文件必须直接放在 `术语表/` 下，不能与其他项目共用。新项目省略该字段时，术语表视图提示尚未发布。已有项目省略该字段时沿用下列默认文件。
+
+- 拉康研讨班使用 `术语表/研讨班与拉康选集完整术语表.csv`。
+- 弗洛伊德全集使用 `术语表/弗洛伊德全集术语表.csv`。
+
+使用 UTF-8 CSV，表头为 `词目,项目译名,法语对照及原文异形,德语,英语,其他语言及符号,辞典译名,用法说明`。字段中有换行、逗号或双引号时按 CSV 规则转义。插件只按指定路径取表，忽略同名 Markdown、HTML 和分卷表。分卷初始化仍使用各卷的 `glossary.md`。运行 `node scripts/check-library-config.mjs --online` 可核对每个指定文件的清单、校验值、表头与词目数量。
+
 ## 维护三种关联
 
 以下是 `relations` 的示例。已经存在的条目直接编辑即可。

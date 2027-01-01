@@ -13,7 +13,11 @@ class Element {
   createEl(tag, options) { const child = new Element(tag, options); this.children.push(child); return child; }
   createDiv(cls) { return this.createEl("div", { cls }); }
   createSpan(options) { return this.createEl("span", options); }
-  empty() { this.children = []; }
+  empty() { this.children = []; this.textContent = ""; }
+  insertBefore(node, next) {
+    this.children = this.children.filter(child => child !== node);
+    this.children.splice(this.children.indexOf(next), 0, node);
+  }
   setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(name, callback) { this.events.set(name, callback); }
   click() {
@@ -75,6 +79,70 @@ function setup() {
   };
   plugin.createProjectSyncEngine = (onProgress) => { engine.onProgress = onProgress; return engine; };
   return { plugin, engine, files, writes, calls };
+}
+
+async function glossaryView() {
+  const { plugin, engine } = setup();
+  const descriptors = {};
+  plugin.registerBasesView = (type, view) => { descriptors[type] = view; };
+  plugin.registerProjectBasesView();
+  assert.equal(descriptors["lacan-glossary-list"].name, "术语表");
+  const root = new Element();
+  const find = cls => root.descendants().filter(el => el.className === cls);
+  const named = label => root.descendants().find(el => el.textContent === label);
+  const { lacan, freud } = plugin.collections;
+  const csv = rows => Buffer.from(["词目,项目译名,法语对照及原文异形,德语,英语,其他语言及符号,辞典译名,用法说明", ...rows].join("\n"));
+  const local = csv(["désir,欲望,,Wunsch,desire,,,说明", ...Array.from({ length: 50 }, (_, n) => "mot" + n + ",词,,,,,,")]);
+  const remote = csv(["Abfuhr,排出,décharge,,,,,仅在德文库"]);
+  const store = new Map([[lacan.glossaryPath, local]]);
+  plugin.getProjectSyncStorage = () => ({ read: async path => store.get(path) || null });
+  plugin.projectCatalogs = { lacan: { ...catalog, glossaryPath: lacan.glossaryPath },
+    freud: { ...catalog, glossaryPath: freud.glossaryPath } };
+  let preview;
+  engine.previewGlossary = async ({signal}) => new Promise(resolve => { preview = { resolve, signal }; });
+  const view = descriptors["lacan-glossary-list"].factory({}, root);
+  await view.ready;
+  assert.equal(view.entries.length, 51);
+  assert.equal(find("lct-glossary-item").length, 50);
+  named("下一页").click();
+  assert.equal(find("lct-glossary-item").length, 1);
+  const input = root.descendants().find(node => node.tag === "input");
+  input.value = "desir";
+  input.events.get("input")();
+  await new Promise(resolve => setTimeout(resolve, 130));
+  assert.equal(find("lct-glossary-item").length, 1);
+  assert.ok(named("désir") && named("欲望") && named("Wunsch"));
+  view.onDataUpdated();
+  assert.ok(root.descendants().includes(input), "unrelated metadata refresh must keep the input");
+  plugin.settings.activeCollection = "freud";
+  plugin.refreshProjectCatalogViews();
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = view.ready;
+  plugin.settings.activeCollection = "lacan";
+  plugin.refreshProjectCatalogViews();
+  assert.equal(preview.signal.aborted, true);
+  preview.resolve(remote);
+  await Promise.all([pending, view.ready]);
+  assert.ok(named("désir") && !named("Abfuhr"), "late previews cannot replace another project");
+  assert.equal(root.descendants().find(el => el.tag === "input").value, "desir");
+  engine.previewGlossary = async () => remote;
+  engine.syncGlossary = async () => {
+    assert.ok(named("取消同步"));
+    store.set(freud.glossaryPath, remote);
+    return { catalog: plugin.projectCatalog, result: { ...result, added: 1, skippedFiles: [] } };
+  };
+  plugin.settings.activeCollection = "freud";
+  plugin.refreshProjectCatalogViews();
+  await view.ready;
+  assert.ok(named("在线预览") && named("Abfuhr"));
+  assert.equal(store.size, 1);
+  await named("同步术语表").click();
+  await view.ready;
+  assert.ok(named("本地文件") && named("Abfuhr"));
+  assert.equal(store.size, 2);
+  assert.equal(store.get(lacan.glossaryPath), local);
+  view.onunload();
+  assert.equal(plugin.projectGlossaryViews.size, 0);
 }
 
 async function collectionTabs() {
@@ -316,6 +384,7 @@ async function automaticStudyIndex() {
 
 async function run() {
   await automaticStudyIndex();
+  await glossaryView();
   await collectionTabs();
   const { plugin, engine, files, writes, calls } = setup();
   await plugin.initializeProjectLibrary();

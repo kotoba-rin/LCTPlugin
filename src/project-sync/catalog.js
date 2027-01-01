@@ -1,5 +1,5 @@
 const nodePath = require("path");
-const { OLD_ROUTE, DEFAULT_PROJECT_ENDPOINT, validateContentPath, validateVersion, HASH_RE, isKnowledgePath, validateKnowledgeEntries } = require("./validation");
+const { projectGlossaryPath, OLD_ROUTE, DEFAULT_PROJECT_ENDPOINT, validateContentPath, validateVersion, HASH_RE, isKnowledgePath, validateKnowledgeEntries } = require("./validation");
 
 const { buildFreudSeminars, localFreudManifest, isSupplement } = require("./freud");
 
@@ -44,7 +44,7 @@ const buildLacanSeminars = (paths) => {
 // Published hashes and paths remain authoritative. Configuration can name,
 // group and link a pair, but cannot select a file outside the release.
 function configureVolumes(values, paths, project) {
-  if (!project) return values;
+  if (!project?.volumes) return values;
   const bySlug = new Map(values.map(volume => [volume.slug, volume]));
   for (const metadata of project.volumes) {
     const { slug, title, order, texts } = metadata;
@@ -88,7 +88,9 @@ const buildCatalog = (manifest, latest, project) => {
     .map((file) => ({ path: file.path, title: nodePath.posix.basename(file.path).replace(/\.md$/i, ""), tags: [], excerpt: "" })))
     .map((entry) => ({ ...entry, key: entry.path, aliases: entry.aliases || [], ...byPath.get(entry.path) }))
     .sort((a, b) => a.title.localeCompare(b.title, "zh-CN") || a.path.localeCompare(b.path));
-  return { collection: manifest.collection ?? "lacan", version: validateVersion(latest.version), sourceRevision, files, knowledgeEntries, knowledgeMetadataAvailable: metadata !== undefined,
+  const collection = manifest.collection ?? "lacan";
+  const glossary = byPath.get(projectGlossaryPath(collection, project?.glossaryPath));
+  return { collection, glossaryPath: glossary && glossary.size !== 0 ? glossary.path : null, version: validateVersion(latest.version), sourceRevision, files, knowledgeEntries, knowledgeMetadataAvailable: metadata !== undefined,
     lessonCount: values.reduce((count, seminar) => count + seminar.lessons.length, 0), seminars: values };
 };
 

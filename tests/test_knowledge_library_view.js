@@ -26,36 +26,56 @@ const event = () => ({ preventDefault() {}, stopPropagation() {} });
 const titles = (parent) => parent.descendants().filter((node) => node.className === "lacan-knowledge-title").map((node) => node.textContent);
 
 function migrationTests() {
-  assert.match(PROJECT_BASE_CONTENT, /type: lacan-knowledge-list\n\s+name: 知识库/);
+  const knowledge = { type: "lacan-knowledge-list", name: "知识库" };
+  const glossary = { type: "lacan-glossary-list", name: "术语表" };
+  const knowledgeYaml = "  - type: lacan-knowledge-list\n    name: 知识库\n";
+  const glossaryYaml = "  - type: lacan-glossary-list\n    name: 术语表\n";
+  const additions = knowledgeYaml + glossaryYaml;
+  assert.deepStrictEqual([...PROJECT_BASE_CONTENT.matchAll(/^  - type: (.+)$/gm)].map((match) => match[1]),
+    ["lacan-lesson-list", knowledge.type, glossary.type]);
+  assert.ok(PROJECT_BASE_CONTENT.endsWith(additions));
   assert.strictEqual(migrateProjectBaseContent(PROJECT_BASE_CONTENT), PROJECT_BASE_CONTENT);
   const original = 'filters:\n  and:\n    - file.folder.contains("/original")\n# keep comment\nviews:\n  - type: table\n    name: My custom view\n    limit: 7\nproperties:\n  file.name:\n    displayName: 自定义标题\n';
   const migrated = migrateProjectBaseContent(original);
-  assert.strictEqual(migrated.replace('  - type: lacan-knowledge-list\n    name: 知识库\n', ''), original, "migration only inserts the new view");
-  assert.ok(migrated.indexOf("name: 知识库") < migrated.indexOf("properties:"), "new view must remain within views");
+  assert.strictEqual(migrated.replace(additions, ""), original, "migration only inserts missing views");
+  assert.ok(migrated.indexOf("name: 术语表") < migrated.indexOf("properties:"), "new views must remain within views");
   assert.strictEqual(migrateProjectBaseContent(migrated), migrated, "migration is idempotent");
   assert.strictEqual(migrateProjectBaseContent(original.replace(/\n/g, "\r\n")), migrated.replace(/\n/g, "\r\n"), "CRLF is preserved");
-  assert.strictEqual(migrateProjectBaseContent("filters: true\n"), "filters: true\nviews:\n  - type: lacan-knowledge-list\n    name: 知识库\n");
-  assert.strictEqual(migrateProjectBaseContent("views: [] # empty\n"), "views: # empty\n  - type: lacan-knowledge-list\n    name: 知识库\n");
-  assert.strictEqual(migrateProjectBaseContent("views:\n- type: table\n  name: A\nother: true\n"), "views:\n- type: table\n  name: A\n- type: lacan-knowledge-list\n  name: 知识库\nother: true\n");
+  assert.strictEqual(migrateProjectBaseContent("filters: true\n"), "filters: true\nviews:\n" + additions);
+  assert.strictEqual(migrateProjectBaseContent("views: [] # empty\n"), "views: # empty\n" + additions);
+  assert.strictEqual(migrateProjectBaseContent("views:\n- type: table\n  name: A\nother: true\n"),
+    "views:\n- type: table\n  name: A\n" + additions.replace(/^  /gm, "") + "other: true\n");
+  const renamedKnowledge = "  - name: 我的知识\n    type: 'lacan-knowledge-list' # keep\n    limit: 3\n";
+  const renamedGlossary = '  - name: 自选术语\n    type: "lacan-glossary-list"\n    order: [file.name]\n';
+  const custom = "views:\n# - type: lacan-knowledge-list\n  - type: lacan-lesson-list\n    name: 我的文本\n    options:\n      - type: lacan-glossary-list\n";
+  assert.strictEqual(migrateProjectBaseContent(custom), custom + additions, "nested options are not views");
+  assert.strictEqual(migrateProjectBaseContent(custom + renamedKnowledge), custom + renamedKnowledge + glossaryYaml);
+  assert.strictEqual(migrateProjectBaseContent(custom + renamedGlossary), custom + renamedGlossary + knowledgeYaml);
+  const complete = custom + renamedGlossary + renamedKnowledge;
+  assert.strictEqual(migrateProjectBaseContent(complete), complete, "keep custom names, order and view options");
   assert.throws(() => migrateProjectBaseContent("views:\n  invalid: yes\n"), /必须是列表/);
   assert.throws(() => migrateProjectBaseContent("views: [{type: table}]\n"), /复杂 views/);
   const preservedView = { type: "table", name: "A", extra: { untouched: true } };
   let serialized;
   const flow = migrateProjectBaseContent("filters: custom\nviews: [{type: table}]\nother: keep\n", {
     parseYaml: (text) => ({ filters: "custom", views: text.includes("name: 知识库") ? serialized.views : [preservedView], other: "keep" }),
-    stringifyYaml: (data) => { serialized = data; return "views:\n  - type: table\n    name: A\n    extra: {untouched: true}\n  - type: lacan-knowledge-list\n    name: 知识库\n"; },
+    stringifyYaml: (data) => { serialized = data; return "views:\n  - type: table\n    name: A\n    extra: {untouched: true}\n" + additions; },
   });
-  assert.deepStrictEqual(serialized.views, [preservedView, { type: "lacan-knowledge-list", name: "知识库" }]);
+  assert.deepStrictEqual(serialized.views, [preservedView, knowledge, glossary]);
   assert.ok(flow.startsWith("filters: custom\n") && flow.endsWith("other: keep\n"));
   const flowRoot = { filters: ["my filter"], views: [preservedView] };
   const migratedFlowRoot = migrateProjectBaseContent(JSON.stringify(flowRoot), { parseYaml: JSON.parse, stringifyYaml: JSON.stringify });
   assert.deepStrictEqual(JSON.parse(migratedFlowRoot), {
-    ...flowRoot, views: [...flowRoot.views, { type: "lacan-knowledge-list", name: "知识库" }],
+    ...flowRoot, views: [...flowRoot.views, knowledge, glossary],
   }, "a flow-format root stays valid and keeps all custom data");
   assert.throws(() => migrateProjectBaseContent(JSON.stringify(flowRoot), { parseYaml: JSON.parse, stringifyYaml: () => "{}" }), /取消迁移/);
-  assert.strictEqual(migrateProjectBaseContent("views:\n  - name: 我的知识\n    type: lacan-knowledge-list\n", {
-    parseYaml: () => ({ views: [{ name: "我的知识", type: "lacan-knowledge-list" }] }),
-  }), "views:\n  - name: 我的知识\n    type: lacan-knowledge-list\n");
+  const customKnowledge = { name: "我的知识", type: knowledge.type, limit: 3 };
+  const before = "views:\n" + renamedKnowledge;
+  const after = before + glossaryYaml;
+  const parser = { parseYaml: (text) => ({ views: text === after ? [customKnowledge, glossary] : [customKnowledge] }) };
+  assert.strictEqual(migrateProjectBaseContent(before, parser), after);
+  assert.strictEqual(migrateProjectBaseContent(after, parser), after);
+  assert.throws(() => migrateProjectBaseContent(before, { parseYaml: () => ({ views: [customKnowledge] }) }), /取消迁移/);
 }
 
 async function run() {

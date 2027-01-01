@@ -1,4 +1,4 @@
-const { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, OLD_ROUTE, validateUrl, validateContentPath, isProjectId } = require("./project-sync/validation");
+const { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, OLD_ROUTE, validateUrl, validateContentPath, isProjectId, projectGlossaryPath } = require("./project-sync/validation");
 const { FREUD_ID, LACAN_ID, INDEX_PATH } = require("./freud-reading");
 
 const CATALOG_URL = "https://kotoba-rin.com/wp-json/lctp/v1/catalog";
@@ -23,6 +23,7 @@ function parseLibraryConfig(config, source = CATALOG_URL) {
       || !Array.isArray(config.relations) || config.relations.length > 10000) throw new Error("不支持的项目配置。");
   const projects = Object.create(null);
   const owners = new Map();
+  const glossaryPaths = new Set();
   for (const entry of config.projects) {
     const { id, format, language, volumes } = entry;
     const expected = id === "lacan" ? "seminar" : id === "freud" ? "gw" : "paired";
@@ -33,7 +34,13 @@ function parseLibraryConfig(config, source = CATALOG_URL) {
     const url = validateUrl(entry.endpoint, source);
     if (OLD_ROUTE.test(url)) throw new Error("项目配置仍指向已停用的同步地址。");
     const prefix = id === "lacan" ? "project" : id === "freud" ? "freud" : "library_" + id;
-    const project = projects[id] = { id, label: field(entry.label, 60), url, format, language, volumes: [],
+    const glossaryPath = projectGlossaryPath(id, entry.glossaryPath);
+    if (glossaryPath) {
+      const key = glossaryPath.normalize("NFC").toLowerCase();
+      if (glossaryPaths.has(key)) throw new Error("不同翻译项目不能共用同一个术语表文件。");
+      glossaryPaths.add(key);
+    }
+    const project = projects[id] = { id, label: field(entry.label, 60), url, format, language, glossaryPath, volumes: [],
       endpoint: prefix + "EndpointUrl", filters: prefix + "KnowledgeFilters", report: prefix + "SyncLastResult" };
     for (const [n, volume] of volumes.entries()) {
       const slug = field(volume.slug);

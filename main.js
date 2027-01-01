@@ -4118,6 +4118,11 @@ var require_validation = __commonJS({
     var DEFAULT_PROJECT_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/lacanseminar";
     var OLD_ROUTE2 = /^https?:\/\/(?:www\.)?kotoba-rin\.com\/wp-json\/lctp\/v1\/project\/?(?:[?#].*)?$/i;
     var isProjectId = (id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(id) && !Object.hasOwn(Object.prototype, id);
+    var PROJECT_GLOSSARIES = /* @__PURE__ */ new Map([
+      ["lacan", "术语表/研讨班与拉康选集完整术语表.csv"],
+      ["freud", "术语表/弗洛伊德全集术语表.csv"]
+    ]);
+    var isGlossaryCsv = (path) => typeof path === "string" && /^术语表\/[^/]+\.csv$/i.test(path);
     var CONTENT_ROOTS = /* @__PURE__ */ new Set(["texts", "知识库", "术语表", "assets"]);
     var ROOT_FILES = /* @__PURE__ */ new Set(["README.md", "LICENSE", "LICENSE.md", "NOTICE.md"]);
     var EXTENSIONS = /* @__PURE__ */ new Set(["md", "jpeg", "jpg", "png", "gif", "svg", "webp", "avif", "bmp", "tif", "tiff", "emf", "wmf", "pdf", "csv", "txt"]);
@@ -4164,11 +4169,23 @@ var require_validation = __commonJS({
         }
       }
       if (parts.length === 1 && ROOT_FILES.has(value)) return value;
+      if (isGlossaryCsv(value) && isProjectId(collection)) return value;
       const allowed = collection === "freud" ? isFreudPath(value) : collection !== "lacan" ? isProjectId(collection) && (/^texts\/(?!\d{2}_GW-|s\d+[a-z]?(?:-|\/))[^/]+\/(?:(?:original|translation)\/[^/]+\.md|glossary\.md)$/i.test(value) || isKnowledgePath(value) || /^assets\//.test(value) && EXTENSIONS.has(value.split(".").pop().toLowerCase())) : parts.length >= 2 && CONTENT_ROOTS.has(parts[0]) && !/^texts\/\d{2}_GW-/i.test(value) && EXTENSIONS.has(value.split(".").pop().toLowerCase());
       if (!allowed) {
         throw new Error(`同步清单包含未授权文件：${value}`);
       }
       return value;
+    };
+    var projectGlossaryPath = (collection, configuredPath) => {
+      const path = configuredPath ?? PROJECT_GLOSSARIES.get(collection);
+      if (path == null) return null;
+      if (!isGlossaryCsv(path) || /(?:备份|副本|(?:^|[ ._/-])(?:bak|backup|copy|old)(?=[ ._-])|~\.csv$)/i.test(path)) {
+        throw new Error("项目术语表必须是术语表目录下的单个 CSV 文件。");
+      }
+      for (const [owner, reserved] of PROJECT_GLOSSARIES) {
+        if (owner !== collection && reserved.toLowerCase() === path.toLowerCase()) throw new Error("术语表属于其他项目。");
+      }
+      return validateContentPath(path, collection);
     };
     var validateUrl = (value, endpointUrl) => {
       if (typeof value !== "string" || !value.trim()) throw new Error("缺少文库下载地址。");
@@ -4260,7 +4277,7 @@ var require_validation = __commonJS({
       const knowledgeEntries = validateKnowledgeEntries(value.knowledge_entries, files);
       return { ...value, files, total_size: total, ...knowledgeEntries === void 0 ? {} : { knowledge_entries: knowledgeEntries } };
     };
-    module2.exports = { OLD_ROUTE: OLD_ROUTE2, isProjectId, DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
+    module2.exports = { projectGlossaryPath, isGlossaryCsv, OLD_ROUTE: OLD_ROUTE2, isProjectId, DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
   }
 });
 
@@ -4693,8 +4710,16 @@ var require_project_library_base = __commonJS({
       "6e1aff1231e3e3b7cb8979cee1cf7bb90e44388ca27b0460fc3364ff8060a440",
       "80effd9b468cf691edcebf18977f58dbe8c62da651706a273928ed0045de5b8e",
       "3f4c7a2bb83e47ab02f82338e8d26193b013019f894f23426dca9cf137312320",
-      "e2be3e004378594b7afb058b3f8913630df127bd825292fb455ec4af922a387a"
+      "e2be3e004378594b7afb058b3f8913630df127bd825292fb455ec4af922a387a",
+      "c98a0bc99247d797a9ee2eab333069745042aca77a99c4c66bba9e2179af5eab"
     ]);
+    var LIBRARY_VIEWS = [
+      { type: "lacan-knowledge-list", name: "知识库" },
+      { type: "lacan-glossary-list", name: "术语表" }
+    ];
+    function formatLibraryViews(views, indent = "  ") {
+      return views.flatMap(({ type, name }) => [`${indent}- type: ${type}`, `${indent}  name: ${name}`]);
+    }
     var PROJECT_BASE_CONTENT2 = `filters:
   and:
     - file.ext == "md"
@@ -4777,8 +4802,7 @@ views:
         direction: ASC
       - property: formula.lessonNumber
         direction: ASC
-  - type: lacan-knowledge-list
-    name: 知识库
+${formatLibraryViews(LIBRARY_VIEWS).join("\n")}
 `;
     function migrateProjectBaseContent2(contents, { parseYaml, stringifyYaml } = {}) {
       if (typeof contents !== "string") throw new Error("Base 内容必须是文本。");
@@ -4791,8 +4815,25 @@ views:
       const parsed = parseYaml?.(contents);
       if (parsed != null && (typeof parsed !== "object" || Array.isArray(parsed))) throw new Error("Base 配置格式无效，已保留原文件。");
       if (parsed?.views != null && !Array.isArray(parsed.views)) throw new Error("Base 的 views 必须是列表，已保留原文件。");
-      if (parsed?.views?.some((view) => view?.type === "lacan-knowledge-list")) return contents;
-      const expected = { ...parsed, views: [...parsed?.views || [], { type: "lacan-knowledge-list", name: "知识库" }] };
+      const lines = contents.split(/\r?\n/);
+      const start = lines.findIndex((line) => /^(?:views|"views"|'views')\s*:/.test(line));
+      let end = start + 1;
+      while (start >= 0 && end < lines.length && (!/^\S/.test(lines[end]) || /^(?:#|-(?:\s|$))/.test(lines[end]))) end += 1;
+      const block = lines.slice(start + 1, end);
+      const indent = block.find((line) => /^ *-(?:\s|$)/.test(line))?.match(/^ */)[0] ?? "  ";
+      const existing = new Set(parsed?.views?.map((view) => view?.type));
+      if (!parseYaml) {
+        const first = block.find((line) => line.trim() && !line.trim().startsWith("#"));
+        if (first && !/^\s*-(?:\s|$)/.test(first)) throw new Error("Base 的 views 必须是列表，已保留原文件。");
+        for (const line of block) {
+          if (!line.startsWith(indent)) continue;
+          const property = line.slice(indent.length).match(/^(?:- +|  )(?:type|"type"|'type')\s*:\s*["']?([^\s"'#]+)["']?\s*(?:#.*)?$/);
+          if (property) existing.add(property[1]);
+        }
+      }
+      const missing = LIBRARY_VIEWS.filter(({ type }) => !existing.has(type));
+      if (!missing.length) return contents;
+      const expected = { ...parsed, views: [...parsed?.views || [], ...missing] };
       const verified = (candidate) => {
         if (!parseYaml) return candidate;
         try {
@@ -4805,28 +4846,16 @@ views:
         }
         throw new Error("无法保留 Base 的原有配置，已取消迁移。");
       };
-      const lines = contents.split(/\r?\n/);
-      const start = lines.findIndex((line) => /^(?:views|"views"|'views')\s*:/.test(line));
-      const addition = ["  - type: lacan-knowledge-list", "    name: 知识库"];
-      if (start < 0) return verified(`${contents}${contents.endsWith("\n") || !contents ? "" : newline}views:${newline}${addition.join(newline)}${newline}`);
-      let end = start + 1;
-      while (end < lines.length && (!/^\S/.test(lines[end]) || /^(?:#|-\s)/.test(lines[end]))) end += 1;
-      const block = lines.slice(start, end).join("\n");
-      if (!parseYaml && /^\s*-\s+type:\s*["']?lacan-knowledge-list["']?\s*(?:#.*)?$/m.test(block)) return contents;
+      const inserted = formatLibraryViews(missing, indent);
+      if (start < 0) return verified(`${contents}${contents.endsWith("\n") || !contents ? "" : newline}views:${newline}${inserted.join(newline)}${newline}`);
       const tail = lines[start].replace(/^(?:views|"views"|'views')\s*:/, "").trim();
       if (tail && !tail.startsWith("#") && !/^\[\s*\]\s*(?:#.*)?$/.test(tail)) {
-        if (!parsed || !stringifyYaml) throw new Error("当前 Base 使用复杂 views 格式，请保留原文件并手动添加知识库视图。");
-        const replacement = stringifyYaml({ views: [...parsed.views || [], { type: "lacan-knowledge-list", name: "知识库" }] }).trimEnd().split(/\r?\n/);
+        if (!parsed || !stringifyYaml) throw new Error(`当前 Base 使用复杂 views 格式，请保留原文件并手动添加${missing.map((view) => view.name).join("、")}视图。`);
+        const replacement = stringifyYaml({ views: expected.views }).trimEnd().split(/\r?\n/);
         lines.splice(start, end - start, ...replacement);
         return verified(lines.join(newline));
       }
-      if (!parseYaml) {
-        const first = lines.slice(start + 1, end).find((line) => line.trim() && !line.trim().startsWith("#"));
-        if (first && !/^\s*-\s/.test(first)) throw new Error("Base 的 views 必须是列表，已保留原文件。");
-      }
       if (/^\[/.test(tail)) lines[start] = lines[start].replace(/:\s*\[\s*\]/, ":");
-      const indent = block.match(/\n( *)-\s/)?.[1] ?? "  ";
-      const inserted = [`${indent}- type: lacan-knowledge-list`, `${indent}  name: 知识库`];
       while (end > start + 1 && !lines[end - 1].trim()) end -= 1;
       lines.splice(end, 0, ...inserted);
       return verified(lines.join(newline));
@@ -4839,7 +4868,7 @@ views:
 var require_catalog = __commonJS({
   "src/project-sync/catalog.js"(exports2, module2) {
     var nodePath = require("path");
-    var { OLD_ROUTE: OLD_ROUTE2, DEFAULT_PROJECT_ENDPOINT, validateContentPath, validateVersion, HASH_RE, isKnowledgePath, validateKnowledgeEntries } = require_validation();
+    var { projectGlossaryPath, OLD_ROUTE: OLD_ROUTE2, DEFAULT_PROJECT_ENDPOINT, validateContentPath, validateVersion, HASH_RE, isKnowledgePath, validateKnowledgeEntries } = require_validation();
     var { buildFreudSeminars, localFreudManifest, isSupplement: isSupplement2 } = require_freud();
     var LESSON_PATH = /^texts\/([^/]+)\/(original|translation)\/((?:Leçon|Lecon|lesson)-(\d+)\.md)$/i;
     var ASSET_EXTENSION = /\.(?:jpe?g|png|gif|svg|webp|avif|bmp|tiff?|emf|wmf|pdf)$/i;
@@ -4885,7 +4914,7 @@ var require_catalog = __commonJS({
       return values;
     };
     function configureVolumes(values, paths, project) {
-      if (!project) return values;
+      if (!project?.volumes) return values;
       const bySlug = new Map(values.map((volume) => [volume.slug, volume]));
       for (const metadata of project.volumes) {
         const { slug, title, order, texts } = metadata;
@@ -4934,8 +4963,11 @@ var require_catalog = __commonJS({
       const metadata = validateKnowledgeEntries(manifest.knowledge_entries, files);
       const byPath = new Map(files.map((file) => [file.path, file]));
       const knowledgeEntries = (metadata || files.filter((file) => isKnowledgePath(file.path) && file.size !== 0).map((file) => ({ path: file.path, title: nodePath.posix.basename(file.path).replace(/\.md$/i, ""), tags: [], excerpt: "" }))).map((entry) => ({ ...entry, key: entry.path, aliases: entry.aliases || [], ...byPath.get(entry.path) })).sort((a, b) => a.title.localeCompare(b.title, "zh-CN") || a.path.localeCompare(b.path));
+      const collection = manifest.collection ?? "lacan";
+      const glossary = byPath.get(projectGlossaryPath(collection, project?.glossaryPath));
       return {
-        collection: manifest.collection ?? "lacan",
+        collection,
+        glossaryPath: glossary && glossary.size !== 0 ? glossary.path : null,
         version: validateVersion(latest.version),
         sourceRevision,
         files,
@@ -5364,7 +5396,7 @@ ${skipped.map((item) => item.path).join("\n")}`, 12e3);
 // src/library-config.js
 var require_library_config = __commonJS({
   "src/library-config.js"(exports2, module2) {
-    var { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, OLD_ROUTE: OLD_ROUTE2, validateUrl, validateContentPath, isProjectId } = require_validation();
+    var { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, OLD_ROUTE: OLD_ROUTE2, validateUrl, validateContentPath, isProjectId, projectGlossaryPath } = require_validation();
     var { FREUD_ID, LACAN_ID, INDEX_PATH } = require_freud_reading();
     var CATALOG_URL2 = "https://kotoba-rin.com/wp-json/lctp/v1/catalog";
     var FALLBACK2 = {
@@ -5385,6 +5417,7 @@ var require_library_config = __commonJS({
       if (config?.schema_version !== 1 || !Array.isArray(config.projects) || !config.projects.length || config.projects.length > 50 || !Array.isArray(config.relations) || config.relations.length > 1e4) throw new Error("不支持的项目配置。");
       const projects = /* @__PURE__ */ Object.create(null);
       const owners = /* @__PURE__ */ new Map();
+      const glossaryPaths = /* @__PURE__ */ new Set();
       for (const entry of config.projects) {
         const { id, format, language, volumes } = entry;
         const expected = id === "lacan" ? "seminar" : id === "freud" ? "gw" : "paired";
@@ -5394,12 +5427,19 @@ var require_library_config = __commonJS({
         const url = validateUrl(entry.endpoint, source);
         if (OLD_ROUTE2.test(url)) throw new Error("项目配置仍指向已停用的同步地址。");
         const prefix = id === "lacan" ? "project" : id === "freud" ? "freud" : "library_" + id;
+        const glossaryPath = projectGlossaryPath(id, entry.glossaryPath);
+        if (glossaryPath) {
+          const key = glossaryPath.normalize("NFC").toLowerCase();
+          if (glossaryPaths.has(key)) throw new Error("不同翻译项目不能共用同一个术语表文件。");
+          glossaryPaths.add(key);
+        }
         const project = projects[id] = {
           id,
           label: field(entry.label, 60),
           url,
           format,
           language,
+          glossaryPath,
           volumes: [],
           endpoint: prefix + "EndpointUrl",
           filters: prefix + "KnowledgeFilters",
@@ -5489,6 +5529,7 @@ var require_library_config = __commonJS({
 // src/library-collections.js
 var require_library_collections = __commonJS({
   "src/library-collections.js"(exports2, module2) {
+    var { PROJECT_BASE_PATH: PROJECT_BASE_PATH2 } = require_project_library_base();
     var { COLLECTIONS: COLLECTIONS2 } = require_library_config();
     var { FREUD_ID, findFreudLesson } = require_freud_reading();
     function renderTabs2(parent, { label, tabs, active, select, disabled, settings = false }) {
@@ -5541,15 +5582,41 @@ var require_library_collections = __commonJS({
           view.collectionTabs?.querySelector?.('[aria-selected="true"]')?.focus({ preventScroll: true });
         }
       });
+      const basePath = view.queryController?.currentFile?.path ?? plugin.app?.workspace?.getLeavesOfType?.("bases")?.find((leaf) => leaf.view.containerEl?.contains?.(view.catalogContainer))?.view.file?.path;
+      view.catalogContainer?.classList?.toggle("lct-project-base", basePath === PROJECT_BASE_PATH2);
       if (header && header.clientWidth >= 360 && tabs.length <= 2) header.prepend(view.collectionTabs);
       if (plugin.libraryConfigError) parent.createEl("p", { cls: "lacan-bases-catalog-status", text: plugin.libraryConfigError });
+    }
+    var forwarded = /* @__PURE__ */ new WeakSet();
+    function handleProjectViewKey2(event) {
+      if (event.isComposing || forwarded.has(event) || !["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
+      const target = event.target;
+      const page = target?.closest?.(".menu.bases-toolbar-views-menu .bases-views-page");
+      if (!page || !target.ownerDocument.querySelector(".lct-project-base .bases-toolbar-views-menu .has-active-menu")) return;
+      const hidden = () => page.querySelector('[data-group="actions"] .is-selected');
+      if (event.key === "Enter") {
+        if (hidden()) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
+      queueMicrotask(() => {
+        if (!page.isConnected || !hidden() || !page.querySelector('[data-group="views"] .suggestion-item')) return;
+        const next = new target.ownerDocument.defaultView.KeyboardEvent(
+          "keydown",
+          { key: event.key, code: event.code, bubbles: true, cancelable: true }
+        );
+        forwarded.add(next);
+        target.dispatchEvent(next);
+      });
     }
     function findPublishedLesson2(catalog, id) {
       if (FREUD_ID.test(id)) return findFreudLesson(catalog, id);
       const [code, lesson] = id.split("-");
       return catalog.seminars.find((group) => group.code === code)?.lessons.find((row) => row.lessonNumber === Number(lesson));
     }
-    module2.exports = { COLLECTIONS: COLLECTIONS2, renderTabs: renderTabs2, renderCollectionTabs: renderCollectionTabs2, findPublishedLesson: findPublishedLesson2 };
+    module2.exports = { COLLECTIONS: COLLECTIONS2, renderTabs: renderTabs2, renderCollectionTabs: renderCollectionTabs2, handleProjectViewKey: handleProjectViewKey2, findPublishedLesson: findPublishedLesson2 };
   }
 });
 
@@ -5604,7 +5671,7 @@ var require_knowledge_library_view = __commonJS({
           void this.persistFilters();
           this.plugin.projectKnowledgeViews?.delete(this);
           this.collectionTabs?.remove?.();
-          this.catalogContainer?.removeClass("lacan-catalog-base");
+          this.catalogContainer?.removeClass("lacan-catalog-base", "lct-project-base");
           this.progressElements.clear();
           this.statusElements.clear();
         }
@@ -5769,6 +5836,318 @@ var require_knowledge_library_view = __commonJS({
       };
     }
     module2.exports = { createKnowledgeBasesViewClass: createKnowledgeBasesViewClass2, matchesKnowledgeFilters, STATUS_LABELS };
+  }
+});
+
+// src/project-glossary.js
+var require_project_glossary = __commonJS({
+  "src/project-glossary.js"(exports2, module2) {
+    var COLUMNS = {
+      term: "词目",
+      translation: "项目译名",
+      french: "法语对照及原文异形",
+      german: "德语",
+      english: "英语",
+      other: "其他语言及符号",
+      dictionary: "辞典译名",
+      usage: "用法说明"
+    };
+    var KEYS = Object.keys(COLUMNS);
+    function parseGlossaryCsv(text) {
+      if (typeof text !== "string") throw new Error("术语表 CSV 必须是文本。");
+      const csv = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+      const entries = [];
+      const seen = /* @__PURE__ */ new Set();
+      let order;
+      let record = 0;
+      let i = 0;
+      const invalid = (message) => new Error(`术语表 CSV 第 ${record} 条记录${message}。`);
+      while (i < csv.length) {
+        record++;
+        const cells = [];
+        while (true) {
+          let value = "";
+          if (csv[i] === '"') {
+            i++;
+            while (true) {
+              const end = csv.indexOf('"', i);
+              if (end < 0) throw invalid("的双引号未闭合");
+              value += csv.slice(i, end);
+              i = end + 1;
+              if (csv[i] !== '"') break;
+              value += '"';
+              i++;
+            }
+            if (i < csv.length && csv[i] !== "," && csv[i] !== "\n") throw invalid("的引号后有多余文字");
+          } else {
+            const start = i;
+            while (i < csv.length && csv[i] !== "," && csv[i] !== "\n") {
+              if (csv[i] === '"') throw invalid("包含未转义的双引号");
+              i++;
+            }
+            value = csv.slice(start, i);
+          }
+          cells.push(value);
+          if (cells.length > KEYS.length) throw invalid("的列数过多");
+          if (csv[i] !== ",") break;
+          i++;
+        }
+        if (csv[i] === "\n") i++;
+        if (cells.every((value) => !value.trim())) continue;
+        if (cells.length !== KEYS.length) throw invalid(`应有 ${KEYS.length} 列，实际有 ${cells.length} 列`);
+        if (!order) {
+          const header = cells.map((value) => value.trim());
+          order = KEYS.map((key) => header.indexOf(COLUMNS[key]));
+          const missing = order.indexOf(-1);
+          if (missing >= 0) throw invalid(`缺少“${COLUMNS[KEYS[missing]]}”列`);
+          continue;
+        }
+        if (!cells[order[0]].trim()) throw invalid("缺少词目");
+        const identity = JSON.stringify(cells);
+        if (seen.has(identity)) continue;
+        seen.add(identity);
+        entries.push(Object.fromEntries(KEYS.map((key, index) => [key, cells[order[index]]])));
+      }
+      if (!order) throw new Error("术语表 CSV 缺少表头。");
+      return entries;
+    }
+    function fold(value) {
+      return value.normalize("NFD").toLowerCase().replace(/[\u0300-\u0304\u0306-\u030c\u0313\u0314\u0327\u0328\u0342\u0345]/g, "").replace(/[’‘ʼ]/g, "'").replace(/[‐‑−–—]/g, "-").replace(/œ/g, "oe").replace(/æ/g, "ae").replace(/ß/g, "ss").replace(/\s+/g, " ").trim();
+    }
+    var indexes = /* @__PURE__ */ new WeakMap();
+    function indexEntry(entry) {
+      const cached = indexes.get(entry);
+      if (cached) return cached;
+      const [term, translation, ...rest] = KEYS.map((key) => fold(entry[key] || ""));
+      const usage = rest.pop();
+      const headings = term + "\n" + translation;
+      const parallels = rest.join("\n");
+      const index = { term, translation, headings, parallels, all: headings + "\n" + parallels + "\n" + usage };
+      indexes.set(entry, index);
+      return index;
+    }
+    function filterGlossary(entries, query) {
+      const raw = String(query ?? "").trim();
+      const phrase = fold(raw);
+      if (!phrase) return entries.slice();
+      const words = phrase.split(" ");
+      const buckets = Array.from({ length: 9 }, () => []);
+      for (const entry of entries) {
+        const { term, translation, headings, parallels, all } = indexEntry(entry);
+        if (!words.every((word) => all.includes(word))) continue;
+        let rank;
+        if (entry.term === raw) rank = 0;
+        else if (term === phrase || translation === phrase || translation.split(/[；、／/]/).some((x) => x.trim() === phrase)) rank = 1;
+        else if (parallels.split(/[；\n]/).some((x) => x.trim() === phrase)) rank = 2;
+        else if (term.startsWith(phrase) || translation.startsWith(phrase)) rank = 3;
+        else if (headings.includes(phrase)) rank = 4;
+        else if (words.every((word) => headings.includes(word))) rank = 5;
+        else if (parallels.includes(phrase)) rank = 6;
+        else if (words.every((word) => headings.includes(word) || parallels.includes(word))) rank = 7;
+        else rank = 8;
+        buckets[rank].push(entry);
+      }
+      return buckets.flat();
+    }
+    module2.exports = { parseGlossaryCsv, filterGlossary };
+  }
+});
+
+// src/project-glossary-view.js
+var require_project_glossary_view = __commonJS({
+  "src/project-glossary-view.js"(exports2, module2) {
+    var { renderCollectionTabs: renderCollectionTabs2 } = require_library_collections();
+    var { parseGlossaryCsv, filterGlossary } = require_project_glossary();
+    var { decodeText, sha256 } = require_validation();
+    var PAGE_SIZE = 50;
+    var PARALLELS = [
+      ["french", "法语对照及原文异形"],
+      ["german", "德语"],
+      ["english", "英语"],
+      ["other", "其他语言及符号"],
+      ["dictionary", "辞典译名"]
+    ];
+    async function loadGlossary(plugin, project, signal) {
+      const path = project.glossaryPath;
+      if (!path) return null;
+      const catalog = plugin.projectCatalog;
+      let bytes = await plugin.getProjectSyncStorage().read(path);
+      if (signal.aborted) return null;
+      let status;
+      if (bytes !== null) {
+        const published = catalog?.files?.find((file) => file.path === path);
+        status = !published?.sha256 ? "本地文件" : published.sha256 === sha256(bytes) ? "已下载" : "本地文件与目录版本不同";
+      } else {
+        if (catalog && !catalog.glossaryPath) return null;
+        const engine = plugin.createProjectSyncEngine(void 0, project.id);
+        bytes = await engine.previewGlossary({ signal });
+        if (!bytes || signal.aborted) return null;
+        status = "在线预览";
+      }
+      const text = decodeText(bytes);
+      if (text == null) throw new Error("术语表需要使用 UTF-8 编码。");
+      return { entries: parseGlossaryCsv(text), status };
+    }
+    function button(parent, text, action, disabled = false) {
+      const el = parent.createEl("button", { text });
+      el.type = "button";
+      el.disabled = disabled;
+      el.addEventListener("click", action);
+      return el;
+    }
+    function renderEntry(parent, row) {
+      const fields = PARALLELS.filter(([key]) => row[key]);
+      const expandable = row.usage || fields.length;
+      const item = parent.createEl(expandable ? "details" : "div", { cls: "lct-glossary-item" });
+      const heading = item.createEl(expandable ? "summary" : "div", { cls: "lct-glossary-pair" });
+      heading.createSpan({ text: row.term, cls: "lct-glossary-term" });
+      heading.createSpan({ text: row.translation });
+      if (!expandable) return;
+      const body = item.createDiv("lct-glossary-explanation");
+      if (fields.length) {
+        const list = body.createEl("dl");
+        for (const [key, label] of fields) {
+          list.createEl("dt", { text: label });
+          list.createEl("dd", { text: row[key] });
+        }
+      }
+      if (row.usage) body.createEl("p", { text: row.usage });
+    }
+    function createGlossaryBasesViewClass2(BasesView) {
+      return class GlossaryBasesView extends BasesView {
+        constructor(controller, parentEl, plugin) {
+          super(controller);
+          this.plugin = plugin;
+          this.containerEl = parentEl.createDiv("lacan-bases-list lct-glossary");
+          this.catalogContainer = parentEl.closest?.(".view-content");
+          this.catalogContainer?.addClass("lacan-catalog-base");
+          plugin.projectGlossaryViews ||= /* @__PURE__ */ new Set();
+          plugin.projectGlossaryViews.add(this);
+          plugin.glossaryFilters ||= /* @__PURE__ */ new Map();
+          const vault = plugin.app.vault;
+          if (this.registerEvent && vault.on) {
+            for (const event of ["create", "modify", "delete", "rename"]) {
+              this.registerEvent(vault.on(event, (file, oldPath) => {
+                const path = plugin.collections[plugin.projectCollection]?.glossaryPath;
+                if (path && (file?.path === path || oldPath === path)) this.onDataUpdated();
+              }));
+            }
+          }
+          this.onDataUpdated();
+        }
+        onunload() {
+          this.closed = true;
+          this.request?.abort();
+          clearTimeout(this.searchTimer);
+          this.plugin.projectGlossaryViews.delete(this);
+          this.collectionTabs?.remove?.();
+          this.catalogContainer?.removeClass("lacan-catalog-base", "lct-project-base");
+        }
+        onDataUpdated() {
+          if (this.closed) return;
+          const { plugin } = this;
+          const id = plugin.projectCollection;
+          const project = plugin.collections[id];
+          const file = project.glossaryPath && plugin.app.vault.getAbstractFileByPath(project.glossaryPath);
+          const key = JSON.stringify([
+            id,
+            project.glossaryPath,
+            plugin.projectCatalog?.version,
+            plugin.libraryConfigError,
+            plugin.syncInProgress,
+            file?.stat?.mtime,
+            file?.stat?.size
+          ]);
+          if (this.key === key && this.projects === plugin.collections) return;
+          this.key = key;
+          this.projects = plugin.collections;
+          this.request?.abort();
+          clearTimeout(this.searchTimer);
+          this.containerEl.empty();
+          renderCollectionTabs2(this);
+          if (!plugin.glossaryFilters.has(id)) plugin.glossaryFilters.set(id, { query: "", page: 0 });
+          this.filters = plugin.glossaryFilters.get(id);
+          const status = this.containerEl.createDiv("lct-glossary-status");
+          status.setAttribute("role", "status");
+          if (plugin.syncInProgress) {
+            status.createSpan({ text: "正在同步文库…" });
+            button(status, "取消同步", () => plugin.cancelProjectSync());
+            return;
+          }
+          status.textContent = "正在读取术语表…";
+          const request = this.request = new AbortController();
+          this.ready = loadGlossary(plugin, project, request.signal).then((data) => {
+            if (request.signal.aborted) return;
+            status.empty();
+            if (!data) {
+              status.createSpan({ text: "当前项目尚未发布术语表。" });
+              button(status, "更新目录", () => plugin.runWithNotice(() => plugin.refreshProjectCatalog({ notify: true }), "更新目录失败"));
+              return;
+            }
+            this.entries = data.entries;
+            this.renderControls(status, data.status, project.glossaryPath);
+          }).catch((error) => {
+            if (request.signal.aborted) return;
+            status.empty();
+            status.createSpan({ text: "无法读取术语表。" + error.message });
+            button(status, "重试", () => {
+              this.key = null;
+              this.onDataUpdated();
+            });
+          });
+        }
+        renderControls(status, source, path) {
+          const toolbar = this.containerEl.createDiv("lct-glossary-tools");
+          const input = toolbar.createEl("input", {
+            attr: { type: "search", placeholder: "搜索词目、译名、外语对照或用法", "aria-label": "搜索术语表" }
+          });
+          input.value = this.filters.query;
+          input.addEventListener("input", () => {
+            this.filters.query = input.value;
+            this.filters.page = 0;
+            clearTimeout(this.searchTimer);
+            this.searchTimer = setTimeout(() => this.renderPage(), 100);
+          });
+          const sync = button(toolbar, "同步术语表", () => this.plugin.runWithNotice(() => this.plugin.syncProjectGlossary(), "术语表同步失败"));
+          sync.setAttribute("title", "仅同步当前项目的总表，保存到 " + path);
+          this.containerEl.insertBefore(toolbar, status);
+          this.count = status.createSpan();
+          const label = status.createSpan({ text: source, cls: "lct-glossary-source" });
+          label.setAttribute("title", path);
+          this.pages = status.createDiv("lct-glossary-pages");
+          this.results = this.containerEl.createDiv("lct-glossary-results");
+          this.renderPage();
+        }
+        renderPage() {
+          const { query } = this.filters;
+          const matches = filterGlossary(this.entries, query);
+          const last = Math.max(0, Math.ceil(matches.length / PAGE_SIZE) - 1);
+          const page = this.filters.page = Math.min(last, this.filters.page);
+          this.count.textContent = (query.trim() ? matches.length + " / " : "") + this.entries.length + " 个词目";
+          this.pages.empty();
+          this.results.empty();
+          if (!matches.length) {
+            this.results.createEl("p", { cls: "lacan-bases-catalog-status", text: "没有匹配的词目。" });
+            return;
+          }
+          if (last) {
+            const move = (to) => {
+              this.filters.page = to;
+              this.renderPage();
+              this.containerEl.scrollIntoView?.({ block: "start" });
+            };
+            button(this.pages, "上一页", () => move(page - 1), !page);
+            this.pages.createSpan({ text: page + 1 + " / " + (last + 1) });
+            button(this.pages, "下一页", () => move(page + 1), page === last);
+          }
+          const header = this.results.createDiv("lct-glossary-pair lct-glossary-header");
+          header.createSpan({ text: "词目" });
+          header.createSpan({ text: "项目译名" });
+          for (const entry of matches.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)) renderEntry(this.results, entry);
+        }
+      };
+    }
+    module2.exports = { createGlossaryBasesViewClass: createGlossaryBasesViewClass2, loadGlossary };
   }
 });
 
@@ -14635,7 +15014,7 @@ var require_knowledge_status = __commonJS({
 var require_engine = __commonJS({
   "src/project-sync/engine.js"(exports2, module2) {
     var { localFreudManifest, legacyFreudPath: legacyFreudPath2 } = require_freud();
-    var { DEFAULT_PROJECT_ENDPOINT, isProjectId, DEFAULT_FREUD_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require_validation();
+    var { isGlossaryCsv, projectGlossaryPath, DEFAULT_PROJECT_ENDPOINT, isProjectId, DEFAULT_FREUD_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require_validation();
     var { checkCancelled, fetchBytes, verifyFile, downloadArchive } = require_downloads();
     var { readBytes, digest, readHash, localChangesError, assertUnchanged, compareAndWrite, removeIfPresent, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction, writeProgress } = require_transactions();
     var { buildCatalog, catalogCache, readCatalogCache, lessonFromCatalog, createAssetIndex, referencedAssets } = require_catalog();
@@ -14662,6 +15041,7 @@ var require_engine = __commonJS({
       } = {}) {
         if (!isProjectId(collection) || project && project.id !== collection || !["lacan", "freud"].includes(collection) && project?.format !== "paired") throw new Error("不支持的文库类型。");
         this.project = project;
+        this.glossaryPath = projectGlossaryPath(collection, project?.glossaryPath);
         this.collection = collection;
         if (!storage?.read || !storage?.write || !storage?.remove || typeof transport !== "function") throw new Error("文库同步缺少存储或网络适配器。");
         if (typeof stateDir !== "string" || !stateDir || stateDir.startsWith("/") || stateDir.includes("\\") || stateDir.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("无效的同步状态目录。");
@@ -14710,6 +15090,22 @@ var require_engine = __commonJS({
       async syncFiles(paths, { signal } = {}) {
         const selected = this.validateScope(paths);
         return this.withSyncLock(() => this.runScopedSync(selected, signal));
+      }
+      async previewGlossary({ signal } = {}) {
+        if (!this.glossaryPath) return null;
+        const { manifest } = await this.loadRelease(signal);
+        const file = manifest.files.find((item) => item.path === this.glossaryPath);
+        if (!file?.size) return null;
+        return verifyFile(await fetchBytes(this.transport, file.url, { signal, maxBytes: file.size }), file);
+      }
+      async syncGlossary({ signal } = {}) {
+        return this.withSyncLock(async () => {
+          const release = await this.loadRelease(signal);
+          const catalog = buildCatalog(release.manifest, release.latest, this.project);
+          if (!catalog.glossaryPath) throw new Error("当前项目尚未发布术语表。");
+          const result = await this.runScopedSync([catalog.glossaryPath], signal, { release, cacheCatalog: true });
+          return { catalog, result };
+        });
       }
       async getKnowledgeEntryStatuses(catalog, options = {}) {
         if ((catalog.collection ?? "lacan") !== this.collection) throw new Error("知识库目录属于其他文库。");
@@ -14851,7 +15247,10 @@ var require_engine = __commonJS({
       }
       validateScope(paths) {
         if (!Array.isArray(paths) || !paths.length || paths.length > 25e3) throw new Error("请指定需要同步的文件。");
-        return [...new Set(paths.map((path) => validateContentPath(path, this.collection)))];
+        return [...new Set(paths.map((path) => {
+          if (isGlossaryCsv(path) && path !== this.glossaryPath) throw new Error("请选择当前项目发布的术语表。");
+          return validateContentPath(path, this.collection);
+        }))];
       }
       async withSyncLock(action) {
         if (this.running) throw new Error("文库同步正在进行，请等待完成。");
@@ -14892,6 +15291,7 @@ var require_engine = __commonJS({
         const remotePaths = /* @__PURE__ */ new Set();
         for (const file of manifest.files) {
           checkCancelled(signal);
+          if (isGlossaryCsv(file.path) && (file.path !== this.glossaryPath || !file.size)) continue;
           remotePaths.add(file.path);
           const local = await this.inspectLocalFile(file.path, state.files[file.path]);
           if (!local.kind && !local.baseline && local.beforeHash !== null && local.beforeHash !== file.sha256) {
@@ -14901,7 +15301,7 @@ var require_engine = __commonJS({
           plans.push({ ...local, file, action });
         }
         for (const [path, baseline] of Object.entries(state.files)) {
-          if (remotePaths.has(path)) continue;
+          if (remotePaths.has(path) || isGlossaryCsv(path)) continue;
           checkCancelled(signal);
           const localHash = await readHash(this.storage, path);
           const dirty = await this.storage.hasUnsavedChanges?.(path, localHash);
@@ -15170,6 +15570,7 @@ var require_engine = __commonJS({
           const baselines = {};
           for (const path of paths2) {
             const position = releaseIndex.positions.get(path);
+            if (isGlossaryCsv(path) && !manifest.files[position]?.size) throw new Error("当前版本未发布此术语表，已保留本地文件。");
             if (position !== void 0) positions.push(position);
             else if (this.collection === "freud" || !state.files[path]) throw new Error(`这个文件不在已发布的文库中：${path}`);
             if (state.files[path]) baselines[path] = state.files[path];
@@ -15251,6 +15652,7 @@ var { createPluginRequest } = require_plugin_http_request();
 var { PROJECT_BASE_PATH, PROJECT_BASE_CONTENT, migrateProjectBaseContent } = require_project_library_base();
 var { KnowledgeLibrary } = require_knowledge_library();
 var { createKnowledgeBasesViewClass } = require_knowledge_library_view();
+var { createGlossaryBasesViewClass } = require_project_glossary_view();
 var { formatSkipNotice, resyncHelp } = require_project_sync_status();
 var { ProjectSyncReportModal } = require_project_sync_report();
 var {
@@ -15339,7 +15741,7 @@ var LACAN_LESSON_LIST_VIEW_TYPE = "lacan-lesson-list";
 var LACAN_KNOWLEDGE_LIST_VIEW_TYPE = "lacan-knowledge-list";
 var { CATALOG_URL, FALLBACK, OLD_ROUTE, installLibraryConfig, applySegmentRelations } = require_library_config();
 var { isSupplement, legacyFreudPath } = require_freud();
-var { COLLECTIONS, renderTabs, renderCollectionTabs, findPublishedLesson } = require_library_collections();
+var { COLLECTIONS, renderTabs, renderCollectionTabs, handleProjectViewKey, findPublishedLesson } = require_library_collections();
 var PROJECT_GRAPH_CARD_QUERY = String.raw`path:/^知识库\/[^\/]+\.md$/`;
 var PROJECT_GRAPH_TRANSLATION_QUERY = String.raw`path:/^(?:(?:texts|supplement)\/[^\/]+|appendices(?:\/bibliography)?)\/translation\/[^\/]+\.md$/`;
 var PROJECT_GRAPH_QUERY = `(${PROJECT_GRAPH_CARD_QUERY} OR ${PROJECT_GRAPH_TRANSLATION_QUERY}) -file:/^(README|index|SUMMARY)(\\.md)?$/`;
@@ -15568,7 +15970,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     });
     this.addCommand({
       id: "open-project-library",
-      name: "打开文库 Base（文本与知识库）",
+      name: "打开文库 Base（文本、知识库与术语表）",
       callback: () => this.runWithNotice(() => this.openProjectLibrary(), "打开文本清单失败")
     });
     this.addCommand({
@@ -15721,6 +16123,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     }
     this.projectSyncController = null;
     this.projectCatalogViews?.clear();
+    for (const view of this.projectGlossaryViews || []) view.onunload();
     this.knowledgeLibrary?.dispose();
     this.pluginRequest?.dispose();
     this.pluginRequest = null;
@@ -15765,6 +16168,12 @@ module.exports = class LacanTranslationHelper extends Plugin {
       console.warn("Lacan Translation Helper: Obsidian Bases view API is unavailable.");
       return;
     }
+    const GlossaryBasesView = createGlossaryBasesViewClass(ObsidianBasesView);
+    this.registerBasesView("lacan-glossary-list", {
+      name: "术语表",
+      icon: "book-a",
+      factory: (controller, containerEl) => new GlossaryBasesView(controller, containerEl, this)
+    });
     const KnowledgeBasesView = createKnowledgeBasesViewClass(ObsidianBasesView);
     this.registerBasesView(LACAN_KNOWLEDGE_LIST_VIEW_TYPE, {
       name: "知识库",
@@ -17417,6 +17826,18 @@ ${section}`
   refreshProjectCatalogViews() {
     for (const view of this.projectCatalogViews || []) view.onDataUpdated();
     for (const view of this.projectKnowledgeViews || []) view.onDataUpdated();
+    for (const view of this.projectGlossaryViews || []) view.onDataUpdated();
+  }
+  async syncProjectGlossary() {
+    return this.runProjectLibraryTask(async (engine, signal) => {
+      const { catalog, result } = await engine.syncGlossary({ signal });
+      this.projectCatalog = catalog;
+      this.projectCatalogError = null;
+      this.recordProjectSyncResult(result);
+      await this.saveSettings();
+      new Notice(result.skippedFiles?.length ? formatSkipNotice(result.skippedFiles) : result.added || result.updated ? "项目术语表已同步。" : "项目术语表已是最新版本。");
+      return result;
+    }, { label: "正在同步项目术语表…" });
   }
   getKnowledgeLibrary() {
     return this.knowledgeLibrary ||= new KnowledgeLibrary(this);
@@ -18172,6 +18593,7 @@ ${formatSkipNotice(result.skippedFiles)}` : `${seminar.code.toUpperCase()} 已�
       const controller = new doc.defaultView.AbortController();
       documents.set(doc, controller);
       const options = { capture: true, signal: controller.signal };
+      doc.defaultView.addEventListener?.("keydown", handleProjectViewKey, options);
       doc.addEventListener("click", (event) => {
         const a = event.target?.closest?.("a");
         const local = a?.getAttribute?.("data-href") || a?.getAttribute?.("href") || "";
@@ -19547,7 +19969,7 @@ var LacanLessonListBasesView = class extends ObsidianBasesView {
   onunload() {
     this.plugin.projectCatalogViews?.delete(this);
     this.collectionTabs?.remove?.();
-    this.catalogContainer?.removeClass("lacan-catalog-base");
+    this.catalogContainer?.removeClass("lacan-catalog-base", "lct-project-base");
   }
   onDataUpdated() {
     this.containerEl.empty();

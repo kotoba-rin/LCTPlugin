@@ -1,5 +1,5 @@
 const { localFreudManifest, legacyFreudPath } = require("./freud");
-const { DEFAULT_PROJECT_ENDPOINT, isProjectId, DEFAULT_FREUD_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require("./validation");
+const { isGlossaryCsv, projectGlossaryPath, DEFAULT_PROJECT_ENDPOINT, isProjectId, DEFAULT_FREUD_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require("./validation");
 const { checkCancelled, fetchBytes, verifyFile, downloadArchive } = require("./downloads");
 const { readBytes, digest, readHash, localChangesError, assertUnchanged, compareAndWrite, removeIfPresent, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction, writeProgress } = require("./transactions");
 const { buildCatalog, catalogCache, readCatalogCache, lessonFromCatalog, createAssetIndex, referencedAssets } = require("./catalog");
@@ -27,6 +27,7 @@ class ProjectSyncEngine {
     if (!isProjectId(collection) || (project && project.id !== collection)
         || (!["lacan", "freud"].includes(collection) && project?.format !== "paired")) throw new Error("不支持的文库类型。");
     this.project = project;
+    this.glossaryPath = projectGlossaryPath(collection, project?.glossaryPath);
     this.collection = collection;
     if (!storage?.read || !storage?.write || !storage?.remove || typeof transport !== "function") throw new Error("文库同步缺少存储或网络适配器。");
     if (typeof stateDir !== "string" || !stateDir || stateDir.startsWith("/") || stateDir.includes("\\") || stateDir.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("无效的同步状态目录。");
@@ -83,6 +84,24 @@ class ProjectSyncEngine {
   async syncFiles(paths, { signal } = {}) {
     const selected = this.validateScope(paths);
     return this.withSyncLock(() => this.runScopedSync(selected, signal));
+  }
+
+  async previewGlossary({ signal } = {}) {
+    if (!this.glossaryPath) return null;
+    const { manifest } = await this.loadRelease(signal);
+    const file = manifest.files.find(item => item.path === this.glossaryPath);
+    if (!file?.size) return null;
+    return verifyFile(await fetchBytes(this.transport, file.url, { signal, maxBytes: file.size }), file);
+  }
+
+  async syncGlossary({ signal } = {}) {
+    return this.withSyncLock(async () => {
+      const release = await this.loadRelease(signal);
+      const catalog = buildCatalog(release.manifest, release.latest, this.project);
+      if (!catalog.glossaryPath) throw new Error("当前项目尚未发布术语表。");
+      const result = await this.runScopedSync([catalog.glossaryPath], signal, { release, cacheCatalog: true });
+      return { catalog, result };
+    });
   }
 
   async getKnowledgeEntryStatuses(catalog, options = {}) {
@@ -208,7 +227,10 @@ class ProjectSyncEngine {
 
   validateScope(paths) {
     if (!Array.isArray(paths) || !paths.length || paths.length > 25000) throw new Error("请指定需要同步的文件。");
-    return [...new Set(paths.map((path) => validateContentPath(path, this.collection)))];
+    return [...new Set(paths.map((path) => {
+      if (isGlossaryCsv(path) && path !== this.glossaryPath) throw new Error("请选择当前项目发布的术语表。");
+      return validateContentPath(path, this.collection);
+    }))];
   }
 
   async withSyncLock(action) {
@@ -251,6 +273,7 @@ class ProjectSyncEngine {
     const remotePaths = new Set();
     for (const file of manifest.files) {
       checkCancelled(signal);
+      if (isGlossaryCsv(file.path) && (file.path !== this.glossaryPath || !file.size)) continue;
       remotePaths.add(file.path);
       const local = await this.inspectLocalFile(file.path, state.files[file.path]);
       if (!local.kind && !local.baseline && local.beforeHash !== null && local.beforeHash !== file.sha256) {
@@ -261,7 +284,8 @@ class ProjectSyncEngine {
       plans.push({ ...local, file, action });
     }
     for (const [path, baseline] of Object.entries(state.files)) {
-      if (remotePaths.has(path)) continue;
+      // A renamed, withdrawn or temporarily empty table must not erase a local copy.
+      if (remotePaths.has(path) || isGlossaryCsv(path)) continue;
       checkCancelled(signal);
       const localHash = await readHash(this.storage, path);
       const dirty = await this.storage.hasUnsavedChanges?.(path, localHash);
@@ -507,6 +531,7 @@ class ProjectSyncEngine {
       const baselines = {};
       for (const path of paths) {
         const position = releaseIndex.positions.get(path);
+        if (isGlossaryCsv(path) && !manifest.files[position]?.size) throw new Error("当前版本未发布此术语表，已保留本地文件。");
         if (position !== undefined) positions.push(position);
         else if (this.collection === "freud" || !state.files[path]) throw new Error(`这个文件不在已发布的文库中：${path}`);
         if (state.files[path]) baselines[path] = state.files[path];

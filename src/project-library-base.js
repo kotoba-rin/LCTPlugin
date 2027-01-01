@@ -7,7 +7,17 @@ const LEGACY_BASE_HASHES = new Set([
   "80effd9b468cf691edcebf18977f58dbe8c62da651706a273928ed0045de5b8e",
   "3f4c7a2bb83e47ab02f82338e8d26193b013019f894f23426dca9cf137312320",
   "e2be3e004378594b7afb058b3f8913630df127bd825292fb455ec4af922a387a",
+  "c98a0bc99247d797a9ee2eab333069745042aca77a99c4c66bba9e2179af5eab",
 ]);
+const LIBRARY_VIEWS = [
+  { type: "lacan-knowledge-list", name: "知识库" },
+  { type: "lacan-glossary-list", name: "术语表" },
+];
+
+function formatLibraryViews(views, indent = "  ") {
+  return views.flatMap(({ type, name }) => [`${indent}- type: ${type}`, `${indent}  name: ${name}`]);
+}
+
 const PROJECT_BASE_CONTENT = `filters:
   and:
     - file.ext == "md"
@@ -90,8 +100,7 @@ views:
         direction: ASC
       - property: formula.lessonNumber
         direction: ASC
-  - type: lacan-knowledge-list
-    name: 知识库
+${formatLibraryViews(LIBRARY_VIEWS).join("\n")}
 `;
 
 function migrateProjectBaseContent(contents, { parseYaml, stringifyYaml } = {}) {
@@ -105,8 +114,26 @@ function migrateProjectBaseContent(contents, { parseYaml, stringifyYaml } = {}) 
   const parsed = parseYaml?.(contents);
   if (parsed != null && (typeof parsed !== "object" || Array.isArray(parsed))) throw new Error("Base 配置格式无效，已保留原文件。");
   if (parsed?.views != null && !Array.isArray(parsed.views)) throw new Error("Base 的 views 必须是列表，已保留原文件。");
-  if (parsed?.views?.some((view) => view?.type === "lacan-knowledge-list")) return contents;
-  const expected = { ...parsed, views: [...(parsed?.views || []), { type: "lacan-knowledge-list", name: "知识库" }] };
+  const lines = contents.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^(?:views|"views"|'views')\s*:/.test(line));
+  let end = start + 1;
+  while (start >= 0 && end < lines.length && (!/^\S/.test(lines[end]) || /^(?:#|-(?:\s|$))/.test(lines[end]))) end += 1;
+  const block = lines.slice(start + 1, end);
+  const indent = block.find((line) => /^ *-(?:\s|$)/.test(line))?.match(/^ */)[0] ?? "  ";
+  const existing = new Set(parsed?.views?.map((view) => view?.type));
+  if (!parseYaml) {
+    // Only inspect properties of each view, not nested options or sort entries.
+    const first = block.find((line) => line.trim() && !line.trim().startsWith("#"));
+    if (first && !/^\s*-(?:\s|$)/.test(first)) throw new Error("Base 的 views 必须是列表，已保留原文件。");
+    for (const line of block) {
+      if (!line.startsWith(indent)) continue;
+      const property = line.slice(indent.length).match(/^(?:- +|  )(?:type|"type"|'type')\s*:\s*["']?([^\s"'#]+)["']?\s*(?:#.*)?$/);
+      if (property) existing.add(property[1]);
+    }
+  }
+  const missing = LIBRARY_VIEWS.filter(({ type }) => !existing.has(type));
+  if (!missing.length) return contents;
+  const expected = { ...parsed, views: [...(parsed?.views || []), ...missing] };
   const verified = (candidate) => {
     if (!parseYaml) return candidate;
     try {
@@ -120,28 +147,16 @@ function migrateProjectBaseContent(contents, { parseYaml, stringifyYaml } = {}) 
     }
     throw new Error("无法保留 Base 的原有配置，已取消迁移。");
   };
-  const lines = contents.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^(?:views|"views"|'views')\s*:/.test(line));
-  const addition = ["  - type: lacan-knowledge-list", "    name: 知识库"];
-  if (start < 0) return verified(`${contents}${contents.endsWith("\n") || !contents ? "" : newline}views:${newline}${addition.join(newline)}${newline}`);
-  let end = start + 1;
-  while (end < lines.length && (!/^\S/.test(lines[end]) || /^(?:#|-\s)/.test(lines[end]))) end += 1;
-  const block = lines.slice(start, end).join("\n");
-  if (!parseYaml && /^\s*-\s+type:\s*["']?lacan-knowledge-list["']?\s*(?:#.*)?$/m.test(block)) return contents;
+  const inserted = formatLibraryViews(missing, indent);
+  if (start < 0) return verified(`${contents}${contents.endsWith("\n") || !contents ? "" : newline}views:${newline}${inserted.join(newline)}${newline}`);
   const tail = lines[start].replace(/^(?:views|"views"|'views')\s*:/, "").trim();
   if (tail && !tail.startsWith("#") && !/^\[\s*\]\s*(?:#.*)?$/.test(tail)) {
-    if (!parsed || !stringifyYaml) throw new Error("当前 Base 使用复杂 views 格式，请保留原文件并手动添加知识库视图。");
-    const replacement = stringifyYaml({ views: [...(parsed.views || []), { type: "lacan-knowledge-list", name: "知识库" }] }).trimEnd().split(/\r?\n/);
+    if (!parsed || !stringifyYaml) throw new Error(`当前 Base 使用复杂 views 格式，请保留原文件并手动添加${missing.map((view) => view.name).join("、")}视图。`);
+    const replacement = stringifyYaml({ views: expected.views }).trimEnd().split(/\r?\n/);
     lines.splice(start, end - start, ...replacement);
     return verified(lines.join(newline));
   }
-  if (!parseYaml) {
-    const first = lines.slice(start + 1, end).find((line) => line.trim() && !line.trim().startsWith("#"));
-    if (first && !/^\s*-\s/.test(first)) throw new Error("Base 的 views 必须是列表，已保留原文件。");
-  }
   if (/^\[/.test(tail)) lines[start] = lines[start].replace(/:\s*\[\s*\]/, ":");
-  const indent = block.match(/\n( *)-\s/)?.[1] ?? "  ";
-  const inserted = [`${indent}- type: lacan-knowledge-list`, `${indent}  name: 知识库`];
   // Append within views rather than at EOF, which may contain other root keys.
   while (end > start + 1 && !lines[end - 1].trim()) end -= 1;
   lines.splice(end, 0, ...inserted);

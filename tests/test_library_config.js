@@ -25,6 +25,12 @@ config.relations.push(
   { type: "segment", source, target, label: "改订" },
 );
 const registry = parseLibraryConfig(config);
+assert.equal(registry.projects.lacan.glossaryPath, "术语表/研讨班与拉康选集完整术语表.csv");
+assert.equal(registry.projects.freud.glossaryPath, "术语表/弗洛伊德全集术语表.csv");
+assert.equal(registry.projects.letters.glossaryPath, null);
+const configured = structuredClone(config);
+configured.projects[2].glossaryPath = "术语表/书信.csv";
+assert.equal(parseLibraryConfig(configured).projects.letters.glossaryPath, "术语表/书信.csv");
 assert.equal(DEFAULT_PROJECT_ENDPOINT, "https://kotoba-rin.com/wp-json/lctp/v1/lacanseminar");
 const fake = { settings: { projectEndpointUrl: oldEndpoint + "/", activeCollection: "freud" } };
 installLibraryConfig(fake, FALLBACK);
@@ -48,6 +54,9 @@ assert(!applySegmentRelations(entries, parseLibraryConfig(next)).has(target));
 
 for (const invalid of [
   c => c.projects.push(c.projects[0]),
+  c => { c.projects[0].glossaryPath = "texts/s1-test/glossary.md"; },
+  c => { c.projects[2].glossaryPath = "术语表/弗洛伊德全集术语表.csv"; },
+  c => { c.projects[0].glossaryPath = "术语表/Shared.csv"; c.projects[2].glossaryPath = "术语表/shared.csv"; },
   c => { c.projects[2].id = "../unsafe"; },
   c => { c.projects[2].endpoint = oldEndpoint; },
   c => { c.projects[0].endpoint = "https://example.org/x"; },

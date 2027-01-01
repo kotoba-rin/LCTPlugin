@@ -45,7 +45,7 @@ function createKnowledgeBasesViewClass(BasesView) {
       void this.persistFilters();
       this.plugin.projectKnowledgeViews?.delete(this);
       this.collectionTabs?.remove?.();
-      this.catalogContainer?.removeClass("lacan-catalog-base");
+      this.catalogContainer?.removeClass("lacan-catalog-base", "lct-project-base");
       this.progressElements.clear();
       this.statusElements.clear();
     }

@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const vm = require("node:vm");
 const { PROJECT_BASE_CONTENT, migrateProjectBaseContent } = require("../src/project-library-base");
 
@@ -161,9 +162,14 @@ views:
   - type: lacan-knowledge-list
     name: 知识库
 `;
-for (const input of [old, old.slice(0, old.indexOf("  - type: lacan-knowledge-list")), dualLibrary]) {
+const glossary = "  - type: lacan-glossary-list\n    name: 术语表\n";
+const v030 = PROJECT_BASE_CONTENT.replace(glossary, "");
+assert.equal(createHash("sha256").update(v030).digest("hex"), "c98a0bc99247d797a9ee2eab333069745042aca77a99c4c66bba9e2179af5eab");
+for (const input of [old, old.slice(0, old.indexOf("  - type: lacan-knowledge-list")), dualLibrary, v030]) {
   for (const newline of ["\n", "\r\n"]) {
-    const next = migrateProjectBaseContent(input.replaceAll("\n", newline));
+    const next = migrateProjectBaseContent(input.replaceAll("\n", newline), {
+      parseYaml: () => assert.fail("known factory templates should upgrade directly"),
+    });
     assert.equal(next, PROJECT_BASE_CONTENT.replaceAll("\n", newline));
     assert.equal(migrateProjectBaseContent(next), next);
   }
@@ -172,8 +178,11 @@ for (const custom of [old.replace('file.ext == "md"', 'file.ext == "txt"'), old.
   old.replace("  original: link", "  custom: link"), "# personal\n" + old, old + "\n",
   dualLibrary.replace('file.ext == "md"', 'file.ext == "txt"'),
   dualLibrary.replace('isSupplement: file.inFolder("supplement")', 'isSupplement: false'),
-  "# personal\n" + dualLibrary, dualLibrary + "\n"]) {
-  assert.equal(migrateProjectBaseContent(custom), custom);
+  "# personal\n" + dualLibrary, dualLibrary + "\n", v030.replace("知识库", "个人知识库")]) {
+  const next = migrateProjectBaseContent(custom);
+  assert.ok(next.includes(glossary));
+  assert.equal(next.replace(glossary, ""), custom);
+  assert.equal(migrateProjectBaseContent(next), next);
 }
 
 // The packaged template uses the JS-compatible subset of Bases expressions.

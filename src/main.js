@@ -23,6 +23,7 @@ const { createPluginRequest } = require("./plugin-http-request");
 const { PROJECT_BASE_PATH, PROJECT_BASE_CONTENT, migrateProjectBaseContent } = require("./project-library-base");
 const { KnowledgeLibrary } = require("./knowledge-library");
 const { createKnowledgeBasesViewClass } = require("./knowledge-library-view");
+const { createGlossaryBasesViewClass } = require("./project-glossary-view");
 const { formatSkipNotice, resyncHelp } = require("./project-sync-status");
 const { ProjectSyncReportModal } = require("./project-sync-report");
 const {
@@ -108,7 +109,7 @@ const LACAN_LESSON_LIST_VIEW_TYPE = "lacan-lesson-list";
 const LACAN_KNOWLEDGE_LIST_VIEW_TYPE = "lacan-knowledge-list";
 const { CATALOG_URL, FALLBACK, OLD_ROUTE, installLibraryConfig, applySegmentRelations } = require("./library-config");
 const { isSupplement, legacyFreudPath } = require("./project-sync/freud");
-const { COLLECTIONS, renderTabs, renderCollectionTabs, findPublishedLesson } = require("./library-collections");
+const { COLLECTIONS, renderTabs, renderCollectionTabs, handleProjectViewKey, findPublishedLesson } = require("./library-collections");
 const PROJECT_GRAPH_CARD_QUERY = String.raw`path:/^知识库\/[^\/]+\.md$/`;
 const PROJECT_GRAPH_TRANSLATION_QUERY = String.raw`path:/^(?:(?:texts|supplement)\/[^\/]+|appendices(?:\/bibliography)?)\/translation\/[^\/]+\.md$/`;
 const PROJECT_GRAPH_QUERY = `(${PROJECT_GRAPH_CARD_QUERY} OR ${PROJECT_GRAPH_TRANSLATION_QUERY}) -file:/^(README|index|SUMMARY)(\\.md)?$/`;
@@ -391,7 +392,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
 
     this.addCommand({
       id: "open-project-library",
-      name: "打开文库 Base（文本与知识库）",
+      name: "打开文库 Base（文本、知识库与术语表）",
       callback: () => this.runWithNotice(() => this.openProjectLibrary(), "打开文本清单失败"),
     });
 
@@ -565,6 +566,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
     }
     this.projectSyncController = null;
     this.projectCatalogViews?.clear();
+    for (const view of this.projectGlossaryViews || []) view.onunload();
     this.knowledgeLibrary?.dispose();
     this.pluginRequest?.dispose();
     this.pluginRequest = null;
@@ -613,6 +615,12 @@ module.exports = class LacanTranslationHelper extends Plugin {
       return;
     }
 
+    const GlossaryBasesView = createGlossaryBasesViewClass(ObsidianBasesView);
+    this.registerBasesView("lacan-glossary-list", {
+      name: "术语表",
+      icon: "book-a",
+      factory: (controller, containerEl) => new GlossaryBasesView(controller, containerEl, this),
+    });
     const KnowledgeBasesView = createKnowledgeBasesViewClass(ObsidianBasesView);
     this.registerBasesView(LACAN_KNOWLEDGE_LIST_VIEW_TYPE, {
       name: "知识库",
@@ -2463,6 +2471,20 @@ module.exports = class LacanTranslationHelper extends Plugin {
   refreshProjectCatalogViews() {
     for (const view of this.projectCatalogViews || []) view.onDataUpdated();
     for (const view of this.projectKnowledgeViews || []) view.onDataUpdated();
+    for (const view of this.projectGlossaryViews || []) view.onDataUpdated();
+  }
+
+  async syncProjectGlossary() {
+    return this.runProjectLibraryTask(async (engine, signal) => {
+      const { catalog, result } = await engine.syncGlossary({ signal });
+      this.projectCatalog = catalog;
+      this.projectCatalogError = null;
+      this.recordProjectSyncResult(result);
+      await this.saveSettings();
+      new Notice(result.skippedFiles?.length ? formatSkipNotice(result.skippedFiles)
+        : result.added || result.updated ? "项目术语表已同步。" : "项目术语表已是最新版本。");
+      return result;
+    }, { label: "正在同步项目术语表…" });
   }
 
   getKnowledgeLibrary() {
@@ -3333,6 +3355,7 @@ module.exports = class LacanTranslationHelper extends Plugin {
       const controller = new doc.defaultView.AbortController();
       documents.set(doc, controller);
       const options = { capture: true, signal: controller.signal };
+      doc.defaultView.addEventListener?.("keydown", handleProjectViewKey, options);
       doc.addEventListener("click", (event) => {
         const a = event.target?.closest?.("a");
         const local = a?.getAttribute?.("data-href") || a?.getAttribute?.("href") || "";
@@ -5092,7 +5115,7 @@ class LacanLessonListBasesView extends ObsidianBasesView {
   onunload() {
     this.plugin.projectCatalogViews?.delete(this);
     this.collectionTabs?.remove?.();
-    this.catalogContainer?.removeClass("lacan-catalog-base");
+    this.catalogContainer?.removeClass("lacan-catalog-base", "lct-project-base");
   }
 
   onDataUpdated() {
