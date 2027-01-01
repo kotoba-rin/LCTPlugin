@@ -89,10 +89,13 @@ class WP_REST_Response {
 class StatsRequest {
     private $route;
     private $method;
-    public function __construct($route, $method = 'GET') { $this->route = $route; $this->method = $method; }
+    private $params;
+    public function __construct($route, $method = 'GET', $params = array()) {
+        $this->route = $route; $this->method = $method; $this->params = $params;
+    }
     public function get_route() { return $this->route; }
     public function get_method() { return $this->method; }
-    public function get_param($key) { return null; }
+    public function get_param($key) { return $this->params[$key] ?? null; }
 }
 
 /** An in-memory result fixture; SQL writes are captured rather than executed. */
@@ -159,7 +162,8 @@ class StatsDatabase {
 
 $GLOBALS['wpdb'] = new StatsDatabase();
 try {
-    require dirname(__DIR__) . '/wordpress/lctp-library-stats.php';
+    copy(dirname(__DIR__) . '/wordpress/lctp-library-stats.php', ABSPATH . 'lctp-library-stats.php');
+    require ABSPATH . 'lctp-library-stats.php';
 
     check_stats(empty($GLOBALS['stats_hooks']['rest_post_dispatch']), 'Internal embedded and batch dispatches must not count as HTTP calls.');
     $filter = $GLOBALS['stats_hooks']['rest_pre_serve_request'][0] ?? null;
@@ -170,9 +174,10 @@ try {
     };
     $_SERVER['REQUEST_METHOD'] = 'GET';
     foreach ($GLOBALS['stats_hooks']['rest_api_init'] ?? array() as $hook) { call_user_func($hook[0]); }
-    $route = $GLOBALS['stats_routes']['lctp/v1/project/stats'] ?? null;
+    $route = $GLOBALS['stats_routes']['lctp/v1/lacanseminar/stats'] ?? null;
     check_stats(is_array($route) && $route['methods'] === 'GET', 'The statistics route must support reads only.');
     check_stats($route['permission_callback'] === 'lctp_library_stats_permission', 'The statistics route must have its own administrator permission check.');
+    check_stats(($GLOBALS['stats_routes']['lctp/v1/project/stats'] ?? null) === $route, 'Existing private report links retain their access controls.');
     $freud_route = $GLOBALS['stats_routes']['lctp/v1/freud/stats'] ?? null;
     check_stats($freud_route['methods'] === 'GET' && $freud_route['permission_callback'] === $route['permission_callback'],
         'The Freud report requires the same administrator-only read permission.');
@@ -194,7 +199,7 @@ try {
     $GLOBALS['wpdb']->prepared = array();
     foreach (array(200, 304, 503) as $status) {
         $response = new WP_REST_Response(array('version' => 'unchanged'), $status, array('ETag' => '"release-only"'));
-        $returned = lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/project'), $server);
+        $returned = lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/lacanseminar'), $server);
         check_stats($returned === false && !$server->headers, 'WordPress must still serve the public response with its own cache headers.');
         check_stats($response->get_headers()['ETag'] === '"release-only"', 'Counting must preserve release validation headers.');
         check_stats($response->get_data() === array('version' => 'unchanged'), 'Counting must not add telemetry to the public metadata.');
@@ -209,33 +214,40 @@ try {
     }
     check_stats(count($GLOBALS['wpdb']->prepared) >= 3, 'Counter values must pass through prepared SQL.');
     $trailing = new WP_REST_Response(null, 304);
-    lctp_library_stats_track(false, $trailing, new StatsRequest('/lctp/v1/project/'), $server);
+    lctp_library_stats_track(false, $trailing, new StatsRequest('/lctp/v1/lacanseminar/'), $server);
     check_stats(count($GLOBALS['wpdb']->queries) === 4, 'A trailing route slash counts as the same endpoint.');
-    lctp_library_stats_track(false, $trailing, new StatsRequest('/LCTP/v1/PROJECT'), $server);
+    lctp_library_stats_track(false, $trailing, new StatsRequest('/LCTP/v1/LACANSEMINAR'), $server);
     check_stats(count($GLOBALS['wpdb']->queries) === 5, 'Counting must match WordPress case-insensitive route dispatch.');
     foreach (array(
-        array('/lctp/v1/project', 'HEAD'), array('/lctp/v1/project', 'OPTIONS'),
-        array('/lctp/v1/project', 'POST'), array('/lctp/v1/project', 'get'),
-        array('/lctp/v1/project/stats', 'GET'), array('/lctp/v1/project/other', 'GET'),
-        array('/lctp/v1/projects', 'GET'), array('/lctp/v1/%70roject', 'GET'),
-        array("/lctp/v1/project'; DROP TABLE wp_options; --", 'GET'),
+        array('/lctp/v1/catalog', 'GET'), array('/lctp/v1/project', 'GET'), array('/lctp/v1/project/update-required', 'GET'),
+        array('/lctp/v1/lacanseminar', 'HEAD'), array('/lctp/v1/lacanseminar', 'OPTIONS'),
+        array('/lctp/v1/lacanseminar', 'POST'), array('/lctp/v1/lacanseminar', 'get'),
+        array('/lctp/v1/lacanseminar/stats', 'GET'), array('/lctp/v1/lacanseminar/other', 'GET'),
+        array('/lctp/v1/lacanseminars', 'GET'), array('/lctp/v1/%6cacanseminar', 'GET'),
+        array("/lctp/v1/lacanseminar'; DROP TABLE wp_options; --", 'GET'),
     ) as $request) {
         lctp_library_stats_track(false, new WP_REST_Response(null, 200), new StatsRequest($request[0], $request[1]), $server);
     }
     $_SERVER['REQUEST_METHOD'] = 'HEAD';
-    lctp_library_stats_track(false, $trailing, new StatsRequest('/lctp/v1/project', 'GET'), $server);
+    lctp_library_stats_track(false, $trailing, new StatsRequest('/lctp/v1/lacanseminar', 'GET'), $server);
     $_SERVER['REQUEST_METHOD'] = 'GET';
     $server->headers = array();
-    lctp_library_stats_track(false, new WP_REST_Response(null, 401), new StatsRequest('/lctp/v1/project/stats'), $server);
+    lctp_library_stats_track(false, new WP_REST_Response(null, 401), new StatsRequest('/lctp/v1/lacanseminar/stats'), $server);
     check_stats($server->headers === array('Cache-Control' => 'private, no-store'), 'Permission failures also send private, uncacheable HTTP responses.');
     check_stats(count($GLOBALS['wpdb']->queries) === 5, 'Other routes, injected route text and non-GET methods must never increment counts.');
     check_stats(lctp_library_stats_record(99) === false && lctp_library_stats_record(600) === false, 'Invalid HTTP status codes must not enter counters.');
     check_stats(count($GLOBALS['wpdb']->queries) === 5, 'Rejected status codes must not write SQL.');
+    touch(ABSPATH . 'lctp-project-transition.flag');
+    lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/project', 'GET', array('upgrade' => 'preview')), $server);
+    check_stats(count($GLOBALS['wpdb']->queries) === 5, 'An upgrade preview must not count as a library query.');
+    lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/project'), $server);
+    check_stats(count($GLOBALS['wpdb']->queries) === 6, 'During rollout only, a legacy library request still counts.');
+    unlink(ABSPATH . 'lctp-project-transition.flag');
     $GLOBALS['wpdb']->fail_write = true;
     $response = new WP_REST_Response(null, 200);
-    check_stats(lctp_library_stats_track(true, $response, new StatsRequest('/lctp/v1/project'), $server) === true, 'A failed write must preserve an already served response.');
+    check_stats(lctp_library_stats_track(true, $response, new StatsRequest('/lctp/v1/lacanseminar'), $server) === true, 'A failed write must preserve an already served response.');
     $GLOBALS['wpdb']->throw_on_write = true;
-    check_stats(lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/project'), $server) === false, 'A throwing database driver must not break the public endpoint.');
+    check_stats(lctp_library_stats_track(false, $response, new StatsRequest('/lctp/v1/lacanseminar'), $server) === false, 'A throwing database driver must not break the public endpoint.');
     $GLOBALS['wpdb']->throw_on_write = false;
     check_stats($GLOBALS['wpdb']->errors_suppressed === false, 'SQL failure handling must restore the previous error reporting state.');
     $GLOBALS['wpdb']->fail_write = false;
@@ -254,7 +266,7 @@ try {
     );
     $stats = lctp_library_stats_read();
     check_stats($stats['timezone'] === 'Asia/Shanghai', 'Statistics must disclose the date bucketing timezone.');
-    check_stats($stats['endpoint'] === rest_url('lctp/v1/project'), 'Statistics must identify the counted endpoint.');
+    check_stats($stats['endpoint'] === rest_url('lctp/v1/lacanseminar'), 'Statistics must identify the counted endpoint.');
     check_stats($stats['summary'] === array('total' => 160, 'today' => 6, 'last_7_days' => 47, 'last_30_days' => 60), 'Summary totals must include the correct local calendar date boundaries.');
     $statuses = array();
     foreach ($stats['by_status'] as $row) { $statuses[(int) $row['status']] = (int) $row['count']; }
@@ -273,7 +285,7 @@ try {
     ob_start();
     lctp_library_stats_page();
     $page = ob_get_clean();
-    check_stats(strpos($page, esc_html(rest_url('lctp/v1/project'))) !== false, 'The admin page must display this site\'s actual REST URL.');
+    check_stats(strpos($page, esc_html(rest_url('lctp/v1/lacanseminar'))) !== false, 'The admin page must display this site\'s actual REST URL.');
     check_stats(strpos($page, '00:00') !== false && strpos($page, '23:00') !== false, 'Hourly details must remain readable without the chart.');
 
     // Freud starts with one independent hourly table. It must never upgrade,
@@ -352,6 +364,9 @@ try {
     check_stats(get_option('lctp_library_stats_schema') !== '2', 'A missing table must not mark schema installation complete.');
     echo "WordPress library statistics behavior tests passed.\n";
 } finally {
+    foreach (array('lctp-library-stats.php', 'lctp-project-transition.flag') as $name) {
+        if (is_file(ABSPATH . $name)) { unlink(ABSPATH . $name); }
+    }
     unlink(ABSPATH . 'wp-admin/includes/upgrade.php');
     rmdir(ABSPATH . 'wp-admin/includes');
     rmdir(ABSPATH . 'wp-admin');

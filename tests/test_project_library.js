@@ -440,4 +440,65 @@ async function run() {
   assert.deepStrictEqual(states, [{ type: "empty" }, savedState], "hot reload replaces a stale custom view once, preserving the leaf's saved state");
   console.log("Project Base initialization, collection tabs, knowledge filters and download state tests passed");
 }
-run().catch((error) => { console.error(error); process.exitCode = 1; });
+async function refreshDefinitions() {
+  const { plugin, engine, calls } = setup();
+  const { installLibraryConfig, FALLBACK, CATALOG_URL } = require("../src/library-config");
+  installLibraryConfig(plugin, FALLBACK);
+  const next = structuredClone(require("../wordpress/lctp-catalog.json"));
+  const third = { id: "letters", label: "书信", format: "paired", language: "fr", endpoint: "/library/letters",
+    volumes: [{ slug: "letters-1900", texts: [{ file: "Letter.md", title: "书信一", group: "春季" }] }] };
+  next.projects.push(third);
+  const requests = [];
+  let answer = next;
+  const request = async ({ url }) => {
+    requests.push(url);
+    const payload = Buffer.from(JSON.stringify(answer));
+    return { status: 200, arrayBuffer: payload };
+  };
+  plugin.getPluginRequest = () => request;
+  plugin.runWithNotice = action => action();
+  plugin.reloadLacanBacklinks = async () => {};
+  await plugin.initializeProjectLibrary();
+  assert.deepEqual(requests, [CATALOG_URL]);
+  assert.equal(plugin.collections.letters.label, "书信");
+  assert.equal(plugin.settings.library_lettersEndpointUrl, "https://kotoba-rin.com/library/letters");
+  const descriptors = {};
+  plugin.registerBasesView = (id, options) => { descriptors[id] = options; };
+  plugin.registerProjectBasesView();
+  const parent = new Element();
+  const view = descriptors["lacan-lesson-list"].factory({}, parent);
+  const tabs = () => parent.descendants().filter(node => node.attributes.role === "tab");
+  assert.deepEqual(tabs().map(button => button.textContent), ["拉康研讨班", "弗洛伊德全集", "书信"]);
+  const paths = ["original", "translation"].map(dir => "texts/letters-1900/" + dir + "/Letter.md");
+  const extra = buildCatalog({ collection: "letters", files: paths.map(path => ({ path, sha256: "a".repeat(64) })) },
+    { version: "v1" }, plugin.collections.letters);
+  engine.getCatalog = async () => extra;
+  await tabs()[2].click();
+  assert.equal(plugin.projectCollection, "letters");
+  const details = () => parent.descendants().filter(node => node.tag === "details");
+  const expand = node => { node.open = true; node.events.get("toggle")(); };
+  expand(details()[0]);
+  expand(details()[1]);
+  view.onDataUpdated();
+  assert(details()[1].open);
+  assert(parent.descendants().some(node => node.textContent === "书信一"));
+  await plugin.syncProjectLesson(paths[0]);
+  assert(details()[1].open);
+  assert.equal(plugin.settings.library_lettersSyncLastResult.version, "v1");
+  assert(calls.some(([name, path]) => name === "pair" && path === paths[0]));
+  answer = { schema_version: 999 };
+  await plugin.refreshProjectCatalog();
+  assert.match(plugin.libraryConfigError, /沿用/);
+  assert.equal(plugin.projectCollection, "letters");
+  assert.equal(plugin.collections.letters.label, "书信");
+  answer = structuredClone(next);
+  answer.projects[2].label = "书信集";
+  await plugin.refreshProjectCatalog();
+  assert.equal(tabs()[2].textContent, "书信集");
+  assert.equal(plugin.libraryConfigError, null);
+  assert.deepEqual(requests, [CATALOG_URL, CATALOG_URL, CATALOG_URL]);
+  assert.equal(plugin.settings.libraryDefinition.projects[2].label, "书信集");
+  view.onunload();
+}
+
+refreshDefinitions().then(run).catch((error) => { console.error(error); process.exitCode = 1; });

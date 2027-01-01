@@ -2,7 +2,7 @@
 /**
  * Plugin Name: LCTP Library Sync
  * Description: Read-only Lacan and Freud release metadata for the Lacan Translation Helper.
- * Version: 1.1.0
+ * Version: 1.2.0
  * License: MIT
  */
 
@@ -89,6 +89,54 @@ function lctp_library_sync_etag_matches($header, $etag) {
     return false;
 }
 
+function lctp_library_catalog_response() {
+    // This file is public data only. Never read user-selected paths or plugin settings.
+    $path = __DIR__ . '/lctp-catalog.json';
+    $headers = array('Cache-Control' => 'no-store');
+    $raw = is_file($path) && !is_link($path) ? @file_get_contents($path, false, null, 0, 4194305) : false;
+    // Preserve empty objects as objects when WordPress serializes the response.
+    $catalog = $raw !== false && strlen($raw) <= 4194304 ? json_decode($raw, false, 32) : null;
+    if (($catalog->schema_version ?? null) !== 1 || empty($catalog->projects) || !is_array($catalog->projects)
+        || !is_array($catalog->relations ?? array())) {
+        return new WP_REST_Response(array('code' => 'lctp_catalog_unavailable', 'message' => '项目配置暂时不可用。'), 503, $headers);
+    }
+    return new WP_REST_Response($catalog, 200, $headers);
+}
+
+function lctp_library_upgrade_manifest() {
+    // Clients through 0.2.17 discard HTTP error bodies and ignore release.message.
+    // They do show the rejected path before trusting a manifest, writing a cache
+    // or downloading a file. This notice is deliberately outside all content
+    // roots and has no URL, size or digest, so it cannot become an installable file.
+    return array(
+        'schema_version' => 1,
+        'version' => 'plugin-update-required',
+        'files' => array(array('path' => '旧同步接口已停用。请将 Obsidian 插件 Lacan Translation Helper 更新至最新版后重试。')),
+    );
+}
+
+function lctp_library_upgrade_manifest_response() {
+    return new WP_REST_Response(lctp_library_upgrade_manifest(), 200, array('Cache-Control' => 'no-store'));
+}
+
+function lctp_library_project_response($request) {
+    // Keep old downloads available only during a staged client rollout. An
+    // explicit preview lets operators test the old UI before retiring the route.
+    if (is_file(__DIR__ . '/lctp-project-transition.flag') && $request->get_param('upgrade') !== 'preview') {
+        return lctp_library_sync_response($request);
+    }
+    $manifest = lctp_library_upgrade_manifest();
+    return new WP_REST_Response(array(
+        'code' => 'lctp_plugin_update_required',
+        'message' => $manifest['files'][0]['path'],
+        'schema_version' => 1,
+        'version' => $manifest['version'],
+        'manifest_url' => rest_url('lctp/v1/project/update-required'),
+        'manifest_sha256' => hash('sha256', wp_json_encode($manifest)),
+        'file_count' => 1,
+    ), 200, array('Cache-Control' => 'no-store'));
+}
+
 function lctp_library_sync_response($request) {
     return lctp_library_release_response($request, 'lctp-library');
 }
@@ -112,14 +160,18 @@ function lctp_library_release_response($request, $directory) {
 }
 
 add_action('rest_api_init', function () {
-    register_rest_route('lctp/v1', '/project', array(
-        'methods' => 'GET',
-        'callback' => 'lctp_library_sync_response',
-        'permission_callback' => '__return_true',
-    ));
-    register_rest_route('lctp/v1', '/freud', array(
-        'methods' => 'GET',
-        'callback' => 'lctp_freud_sync_response',
-        'permission_callback' => '__return_true',
-    ));
+    $routes = array(
+        '/lacanseminar' => 'lctp_library_sync_response',
+        '/freud' => 'lctp_freud_sync_response',
+        '/catalog' => 'lctp_library_catalog_response',
+        '/project' => 'lctp_library_project_response',
+        '/project/update-required' => 'lctp_library_upgrade_manifest_response',
+    );
+    foreach ($routes as $route => $callback) {
+        register_rest_route('lctp/v1', $route, array(
+            'methods' => 'GET',
+            'callback' => $callback,
+            'permission_callback' => '__return_true',
+        ));
+    }
 });

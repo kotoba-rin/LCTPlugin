@@ -5,7 +5,7 @@ const path = require("path");
 const originalLoad = Module._load;
 const settingRows = [];
 const tokenModalCalls = [];
-const authorizationUrl = "https://my.frdic.com/OpenAPI/Authorization";
+const authorizationUrl = "https://my.eudic.net/OpenAPI/Authorization";
 const popups = [];
 const translators = [];
 const runtimeOptions = [];
@@ -125,7 +125,7 @@ async function run() {
   global.document = {};
   try { await plugin.onload(); } finally { global.document = previousDocument; }
   assert.strictEqual(Object.hasOwn(plugin.settings, "forks"), false, "startup must retire saved Fork settings");
-  assert.strictEqual(plugin.settings.projectEndpointUrl, "https://kotoba-rin.com/wp-json/lctp/v1/project");
+  assert.strictEqual(plugin.settings.projectEndpointUrl, "https://kotoba-rin.com/wp-json/lctp/v1/lacanseminar");
   assert.strictEqual(Object.hasOwn(plugin.settings, "mode"), false, "Reader and Editer are retired");
   assert.strictEqual(plugin.settings.pluginHttpProxyEnabled, true, "existing proxy preference must migrate to the plugin HTTP proxy");
   assert.strictEqual(plugin.settings.pluginHttpProxyUrl, "http://127.0.0.1:6789");
@@ -221,10 +221,10 @@ async function run() {
   tokenModalCalls[0][1]();
   assert.strictEqual(settingsRefreshes, 1, "saving through the dedicated modal must refresh the settings view");
   const authorizationLink = createdElements.find((element) => element.tag === "a" && element.attr?.href === authorizationUrl);
-  assert.ok(authorizationLink, "the authorization link must point to the exact French service authorization page");
-  assert.ok(authorizationLink.text.includes("获取法语助手 API 授权码"));
+  assert.ok(authorizationLink, "the authorization link must point to the shared Eudic authorization page");
+  assert.ok(authorizationLink.text.includes("获取欧路 API 授权码"));
   assert.ok(JSON.stringify(createdElements).includes(authorizationUrl), "settings must expose the exact authorization URL");
-  const wordbookRow = settingRows.find((row) => row.name === "收藏到生词本");
+  const wordbookRow = settingRows.find((row) => row.name === "法语收藏到");
   await wordbookRow.controls[0].change("9");
   assert.strictEqual(plugin.settings.frenchLookupWordbookId, "9");
   assert.strictEqual(popups[0].synced, 1, "changing the target wordbook must refresh an already-open popup");
@@ -233,11 +233,26 @@ async function run() {
   await loadWordbooksRow.controls[0].click();
   assert.strictEqual(plugin.settings.frenchLookupWordbookId, "10");
   assert.strictEqual(popups[0].synced, 2, "a refreshed wordbook list that changes the target must also refresh membership");
+  assert.strictEqual(plugin.settings.lookupLanguage, "auto");
+  assert.deepStrictEqual(plugin.settings.germanLookupWordbooks, []);
+  assert.strictEqual(plugin.settings.germanLookupWordbookId, "0");
+  plugin.frenchDictionaryService.listWordbooks = async (language) => {
+    assert.strictEqual(language, "de");
+    return [{ id: "30", name: "德语" }];
+  };
+  await settingRows.find(row => row.name === "读取德语生词本").controls[0].click();
+  assert.strictEqual(plugin.settings.germanLookupWordbookId, "30");
+  await settingRows.find(row => row.name === "德语收藏到").controls[0].change("31");
+  assert.strictEqual(plugin.settings.germanLookupWordbookId, "31");
+  assert.strictEqual(plugin.settings.frenchLookupWordbookId, "10");
   const enabledRow = settingRows.find((row) => row.name === "启用取词浮窗");
   await enabledRow.controls[0].change(false);
   assert.strictEqual(plugin.settings.frenchLookupEnabled, false);
   assert.strictEqual(popups[0].closed, 1, "disabling the feature must immediately close any existing popup");
 
+  await settingRows.find(row => row.name === "取词语言").controls[0].change("de");
+  assert.strictEqual(plugin.settings.lookupLanguage, "de");
+  assert.strictEqual(settingsSaves.at(-1).lookupLanguage, "de");
   plugin.app.secretStorage = null;
   settingRows.length = 0;
   settingTab.renderFrenchLookupSettings(parentEl);

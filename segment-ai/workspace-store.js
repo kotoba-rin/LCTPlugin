@@ -1,5 +1,6 @@
 const { segmentKeyFor } = require("./session-store");
 const { bilingualPaths } = require("../src/bilingual-text");
+const { isFreudSupplementPath } = require("./freud-context");
 
 const ACTIVE_STATUSES = new Set([
   "resolving",
@@ -144,7 +145,7 @@ class InterpretationWorkspaceStore {
       analysisMode: isOriginal ? "original" : "interpretation",
       ...(paths?.isFreud ? {
         originalLabel: String(value.originalLabel || "原文"),
-        originalAvailable: value.originalAvailable ?? !sourcePath.startsWith("supplement/"),
+        originalAvailable: value.originalAvailable ?? (isOriginal || !isFreudSupplementPath(sourcePath)),
         translationAvailable: value.translationAvailable !== false,
       } : {}),
       projectTranslations: isOriginal

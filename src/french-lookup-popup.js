@@ -1,7 +1,8 @@
 const { buildFrenchLookup, getFrenchWordAt } = require("./french-lookup-text");
 const { readPdfTextLayer } = require("./pdf-lookup-text");
-const { bilingualPaths } = require("./bilingual-text");
+const { bilingualPaths, volumeLanguage } = require("./bilingual-text");
 const { freudLanguages } = require("./freud-parser");
+const { LOOKUP_LANGUAGES, lookupProfile, dictionaryUrl, glyphUrl } = require("./eudic-languages");
 
 const EXCLUDED_TARGETS = ".lacan-french-lookup, .view-header, .inline-title, .cm-gutters, .modal-container, .setting-item, button, input, textarea, select, .lacan-segment-ai-control, .lacan-segment-note-actions, .lacan-translation-inline-editor";
 
@@ -22,27 +23,19 @@ function isLookupView(view) {
   return type === "markdown" || type === "lacan-bilingual-reading" || type === "pdf";
 }
 
-function dictionaryUrl(query) {
-  return `https://www.frdic.com/dicts/fr/${encodeURIComponent(query)}`;
+function languageFromContext(selection, context) {
+  // Unlabelled notes and PDFs only. Keep the historical French default when
+  // the sample has no strong German clues. The popup lets readers correct it.
+  const sample = `${selection} ${context}`.slice(0, 1200);
+  return /[äöüß]|\b(?:der|das|die|den|dem|eine?|einen|und|ich|wir|sie|ist|sind|sich|nicht|mit|für|auf|von|zu|daß|dass)\b/iu.test(sample) ? "de" : "fr";
 }
 
-function safeDictionaryGlyph(glyph) {
-  if (!/^〔法助字图:\d+〕$/.test(glyph?.marker || "")) return null;
-  try {
-    const url = new URL(glyph.src);
-    if (url.origin !== "https://www.frdic.com" || url.username || url.password || url.search || url.hash
-      || !/^\/tmp\/wordimg\/[A-Za-z0-9@=_+\-]{1,128}\.png$/.test(url.pathname)) return null;
-    return { ...glyph, src: url.href };
-  } catch (_) {
-    return null;
-  }
-}
-
-function appendDictionaryText(parent, text, glyphs = []) {
+function appendDictionaryText(parent, text, glyphs = [], language = "fr") {
   const byMarker = new Map();
   for (const candidate of Array.isArray(glyphs) ? glyphs : []) {
-    const glyph = safeDictionaryGlyph(candidate);
-    if (glyph) byMarker.set(glyph.marker, glyph);
+    if (!/^〔法助字图:\d+〕$/.test(candidate?.marker || "")) continue;
+    const src = glyphUrl(candidate.src, language);
+    if (src) byMarker.set(candidate.marker, { ...candidate, src });
   }
   const value = String(text);
   let offset = 0;
@@ -160,22 +153,42 @@ class FrenchLookupPopup {
     return containingView;
   }
 
-  allowsEditorLookup(view = this.activeView()) {
+  editorLanguage(view) {
     const path = view?.file?.path || "";
     const pair = bilingualPaths(path);
     if (pair?.isFreud) {
-      // Translations repeat the source-language declaration of their original.
-      if (path !== pair.originalPath) return false;
+      // The translation repeats the language of its original. Never infer
+      // the language of selected Chinese text from that header.
+      if (path !== pair.originalPath) return null;
       const source = view.getViewData?.() || view.editor?.getValue?.() || view.data || "";
-      return freudLanguages(source)?.originalLanguage === "fr";
+      const code = freudLanguages(source)?.originalLanguage;
+      return Object.hasOwn(LOOKUP_LANGUAGES, code) ? code : null;
     }
-    if (/^(?:texts\/\d{2}_GW-|supplement\/|appendices\/|术语表\/弗洛伊德全集术语表\.)/.test(path)) return false;
+    if (/^(?:texts\/\d{2}_GW-|supplement\/|appendices\/|术语表\/弗洛伊德全集术语表\.)/.test(path)) return null;
+    const frontmatter = view?.file && this.plugin.app.metadataCache?.getFileCache?.(view.file)?.frontmatter;
     if (path.startsWith("知识库/")) {
-      if (this.plugin.projectCatalogs?.freud?.knowledgeEntries?.some(entry => entry.path === path)) return false;
-      const tags = this.plugin.app.metadataCache?.getFileCache?.(view.file)?.frontmatter?.tags;
-      if (Array.isArray(tags) && tags.some(tag => /^GW\//i.test(tag))) return false;
+      if (this.plugin.projectCatalogs?.freud?.knowledgeEntries?.some(entry => entry.path === path)) return null;
+      if (Array.isArray(frontmatter?.tags) && frontmatter.tags.some(tag => /^GW\//i.test(tag))) return null;
     }
-    return true;
+    const declared = frontmatter?.["source-language"] || frontmatter?.source_language;
+    const language = declared || volumeLanguage(path, this.plugin.projectCollections) || (pair?.isLesson ? "fr" : "");
+    if (!language) return "auto";
+    const code = String(language).toLowerCase().split(/[-_]/)[0];
+    return Object.hasOwn(LOOKUP_LANGUAGES, code) ? code : null;
+  }
+
+  allowsEditorLookup(view = this.activeView()) {
+    return this.editorLanguage(view) !== null;
+  }
+
+  selectionLanguage(view, target, text, context) {
+    const preferred = this.plugin.settings.lookupLanguage;
+    if (Object.hasOwn(LOOKUP_LANGUAGES, preferred)) return preferred;
+    const type = view.getViewType();
+    const code = type === "lacan-bilingual-reading"
+      ? asElement(target)?.closest?.(".lacan-bilingual-language")?.getAttribute("lang")
+      : type === "markdown" ? this.editorLanguage(view) : null;
+    return Object.hasOwn(LOOKUP_LANGUAGES, code) ? code : languageFromContext(text, context);
   }
 
   allowedTarget(target, view) {
@@ -184,11 +197,15 @@ class FrenchLookupPopup {
     // Only the PDF text layer is readable text; its toolbar and annotations are UI.
     if (view.getViewType?.() === "pdf" && !element.closest?.(".textLayer")) return false;
     if (view.getViewType?.() === "markdown" && !this.allowsEditorLookup(view)) return false;
-    if (view.getViewType?.() === "lacan-bilingual-reading" && bilingualPaths(view.sourcePath || view.file?.path)?.isFreud) {
-      // The active file may be the translation. Each rendered passage carries its own language.
+    if (view.getViewType?.() === "lacan-bilingual-reading") {
+      // Each rendered passage carries its own language, including quoted
+      // passages within a work whose default language differs.
       const lane = element.closest?.(".lacan-bilingual-language");
-      if (lane?.getAttribute("lang") !== "fr" || !lane.matches(".is-original")
+      if (lane && !lane.matches(".is-original")) return false;
+      if (bilingualPaths(view.sourcePath || view.file?.path)?.isFreud || lane?.getAttribute("lang")) {
+        if (!Object.hasOwn(LOOKUP_LANGUAGES, lane?.getAttribute("lang"))
           || !element.closest?.(".lacan-bilingual-content")) return false;
+      }
     }
     const editable = element.closest?.("[contenteditable='true']");
     return !editable || Boolean(element.closest?.(".cm-content"));
@@ -199,6 +216,7 @@ class FrenchLookupPopup {
     if (!view || (target && !this.allowedTarget(target, view))) return null;
     const doc = view.containerEl.ownerDocument;
     const selection = doc.getSelection?.() || doc.defaultView?.getSelection?.();
+    let selectionTarget = target;
     let text = "";
     let context = "";
     let rect = null;
@@ -208,6 +226,7 @@ class FrenchLookupPopup {
           && asElement(range.startContainer)?.closest?.(".lacan-bilingual-language")
             !== asElement(range.endContainer)?.closest?.(".lacan-bilingual-language"))) return null;
       if (this.allowedTarget(range.startContainer, view) && this.allowedTarget(range.endContainer, view)) {
+        selectionTarget = range.startContainer;
         text = selection.toString();
         if (view.getViewType?.() === "pdf") {
           const pageText = readPdfTextLayer(range);
@@ -248,7 +267,8 @@ class FrenchLookupPopup {
       }
       rect = asElement(target)?.getBoundingClientRect?.() || view.containerEl.getBoundingClientRect?.();
     }
-    const lookup = this.getLookup(text, context);
+    if (!text) return null;
+    const lookup = this.getLookup(text, context, this.selectionLanguage(view, selectionTarget, text, context));
     return lookup ? { lookup, rect, doc } : null;
   }
 
@@ -266,7 +286,8 @@ class FrenchLookupPopup {
         if (!this.pinned) this.close();
         return;
       }
-      if (this.lookup?.selection === selected.lookup.selection && this.lookup?.context === selected.lookup.context && this.popupEl) return;
+      if (this.lookup?.selection === selected.lookup.selection && this.lookup?.context === selected.lookup.context
+        && this.lookup.language === selected.lookup.language && this.popupEl) return;
       void this.showLookup(selected.lookup, selected.rect, { doc: selected.doc });
     }, event.type === "dblclick" ? 0 : 180);
   }
@@ -294,9 +315,10 @@ class FrenchLookupPopup {
     this.contextMenu?.hide();
     const menu = this.createMenu();
     this.contextMenu = menu;
+    const { label } = lookupProfile(selected.lookup.language);
     for (const [title, icon, mode] of [
-      ["法语词典查词", "book-open", "dictionary"],
-      ["翻译选区并解释法语语法", "languages", "translation"],
+      [`${label}词典查词`, "book-open", "dictionary"],
+      [`翻译选区并解释${label}语法`, "languages", "translation"],
     ]) {
       menu.addItem((item) => item.setTitle(title).setIcon(icon)
         .onClick(() => this.showLookup(selected.lookup, selected.rect, { mode, doc: selected.doc })));
@@ -317,10 +339,11 @@ class FrenchLookupPopup {
     return true;
   }
 
-  async showLookup(lookup, rect, { mode, doc } = {}) {
+  async showLookup(lookup, rect, { mode, doc, pinned = false } = {}) {
     if (this.destroyed || !lookup) return;
     this.close();
     this.lookup = lookup;
+    this.profile = lookupProfile(lookup.language);
     this.anchorRect = rect;
     this.mode = mode || (lookup.isPhrase && this.plugin.settings.frenchLookupAutoTranslate !== false ? "translation" : "dictionary");
     this.translationAbortController = new AbortController();
@@ -334,7 +357,7 @@ class FrenchLookupPopup {
     this.wordbookSyncRequest = 0;
     this.savedCategoryId = null;
     this.pendingWordbookSave = null;
-    this.pinned = false;
+    this.pinned = pinned;
     const generation = this.generation;
     this.buildPopup(doc || this.activeView()?.containerEl?.ownerDocument || globalThis.document);
     await this.loadMode(generation);
@@ -344,19 +367,24 @@ class FrenchLookupPopup {
     this.bindDocument(doc);
     const root = createElement(doc.body, "div", "lacan-french-lookup");
     root.setAttribute("role", "dialog");
-    root.setAttribute("aria-label", "法语取词");
+    root.setAttribute("aria-label", `${this.profile.label}取词`);
     root.setAttribute("tabindex", "-1");
     this.popupEl = root;
     if (this.lookup.isPhrase) root.className += " is-phrase";
     const header = createElement(root, "div", "lacan-french-lookup-header");
-    createElement(header, "span", "lacan-french-lookup-brand", "法语取词");
+    createElement(header, "span", "lacan-french-lookup-brand", `${this.profile.label}取词`);
     const headerTools = createElement(header, "div", "lacan-french-lookup-header-tools");
-    this.pinButton = this.button(headerTools, "固定", "lacan-french-lookup-pin", () => {
+    const alternate = this.lookup.language === "de" ? "fr" : "de";
+    this.button(headerTools, `切换到${lookupProfile(alternate).label}`, "lacan-french-lookup-switch", () => {
+      const next = this.getLookup(this.lookup.selection, this.lookup.context, alternate);
+      return this.showLookup(next, this.anchorRect, { doc, mode: this.mode, pinned: this.pinned });
+    });
+    this.pinButton = this.button(headerTools, this.pinned ? "已固定" : "固定", "lacan-french-lookup-pin", () => {
       this.pinned = !this.pinned;
       this.pinButton.setAttribute("aria-pressed", String(this.pinned));
       this.pinButton.textContent = this.pinned ? "已固定" : "固定";
     });
-    this.pinButton.setAttribute("aria-pressed", "false");
+    this.pinButton.setAttribute("aria-pressed", String(this.pinned));
     this.button(headerTools, "×", "lacan-french-lookup-close", () => this.close()).setAttribute("aria-label", "关闭取词浮窗");
     const hero = createElement(root, "div", "lacan-french-lookup-hero");
     this.titleEl = createElement(hero, "h3", "lacan-french-lookup-title", this.lookup.selection);
@@ -369,13 +397,12 @@ class FrenchLookupPopup {
     this.dictionaryButton = this.button(tabs, "词典", "lacan-french-lookup-tab", () => this.switchMode("dictionary"));
     this.translationButton = this.button(tabs, "翻译", "lacan-french-lookup-tab", () => this.switchMode("translation"));
     this.saveButton = this.button(tabs, "☆ 加入生词本", "lacan-french-lookup-save", () => this.saveWord());
-    this.saveButton.title = "加入设置中选择的欧路法语生词本";
     this.bodyEl = createElement(root, "div", "lacan-french-lookup-body");
     this.bodyEl.setAttribute("aria-live", "polite");
     const footer = createElement(root, "div", "lacan-french-lookup-footer");
     this.sourceEl = createElement(footer, "span", "lacan-french-lookup-source");
     this.detailEl = createElement(footer, "a", "lacan-french-lookup-detail", "详细释义 ↗");
-    this.detailEl.href = dictionaryUrl(this.lookup.query);
+    this.detailEl.href = dictionaryUrl(this.lookup.query, this.lookup.language);
     this.detailEl.target = "_blank";
     this.detailEl.rel = "noopener noreferrer";
     this.statusEl = createElement(root, "div", "lacan-french-lookup-status");
@@ -435,8 +462,9 @@ class FrenchLookupPopup {
     if (!this.speechButton) return;
     const speaking = Boolean(this.speechState);
     this.speechButton.textContent = speaking ? "停止" : "朗读";
-    this.speechButton.title = speaking ? "停止法语朗读" : "用系统法语语音朗读";
-    this.speechButton.setAttribute("aria-label", speaking ? "停止法语朗读" : "朗读法语");
+    const { label } = this.profile;
+    this.speechButton.title = speaking ? `停止${label}朗读` : `用系统${label}语音朗读`;
+    this.speechButton.setAttribute("aria-label", speaking ? `停止${label}朗读` : `朗读${label}`);
     this.speechButton.setAttribute("aria-pressed", String(speaking));
   }
 
@@ -459,9 +487,11 @@ class FrenchLookupPopup {
     try {
       const voices = await this.waitForSpeechVoices(state);
       if (this.speechState !== state) return;
-      const voice = voices.find((item) => /^fr[-_]fr$/i.test(item.lang))
-        || voices.find((item) => /^fr(?:[-_]|$)/i.test(item.lang));
-      if (!voice) throw new Error("未找到法语语音，请在系统语音设置中安装法语语音后重试。");
+      const { language = "fr" } = this.lookup;
+      const { label } = this.profile;
+      const voice = voices.find((item) => item.lang.toLowerCase().replace("_", "-") === `${language}-${language}`)
+        || voices.find((item) => item.lang.toLowerCase().split(/[-_]/)[0] === language);
+      if (!voice) throw new Error(`未找到${label}语音，请在系统语音设置中安装${label}语音后重试。`);
       const utterance = new win.SpeechSynthesisUtterance(this.titleEl.textContent);
       utterance.lang = voice.lang;
       utterance.voice = voice;
@@ -469,7 +499,7 @@ class FrenchLookupPopup {
       utterance.onend = () => this.finishSpeech(state);
       utterance.onerror = (event) => this.finishSpeech(state,
         ["language-unavailable", "voice-unavailable"].includes(event.error)
-          ? "法语语音暂不可用，请检查系统语音设置后重试。"
+          ? `${label}语音暂不可用，请检查系统语音设置后重试。`
           : "朗读失败，请检查系统语音和音频输出后重试。");
       synthesis.speak(utterance);
     } catch (error) {
@@ -530,12 +560,12 @@ class FrenchLookupPopup {
     const { signal } = this.translationAbortController;
     let translationRequest;
     this.bodyEl.replaceChildren();
-    createElement(this.bodyEl, "div", "lacan-french-lookup-loading", mode === "dictionary" ? "正在查询法语词典…" : "正在翻译选中文本…");
-    this.sourceEl.textContent = mode === "dictionary" ? "法语助手在线词典" : this.translationSource();
+    createElement(this.bodyEl, "div", "lacan-french-lookup-loading", mode === "dictionary" ? `正在查询${this.profile.label}词典…` : "正在翻译选中文本…");
+    this.sourceEl.textContent = mode === "dictionary" ? `${this.profile.label}助手在线词典` : this.translationSource();
     try {
       if (mode === "dictionary") {
         const dictionarySignal = this.dictionaryAbortController.signal;
-        this.dictionaryPromise ||= Promise.resolve().then(() => this.service.lookup(lookup.query, { signal: dictionarySignal }));
+        this.dictionaryPromise ||= Promise.resolve().then(() => this.service.lookup(lookup.query, { signal: dictionarySignal, language: lookup.language }));
         const result = await this.dictionaryPromise;
         if (generation !== this.generation || !this.popupEl) return;
         this.dictionaryResult = result;
@@ -567,6 +597,13 @@ class FrenchLookupPopup {
       this.bodyEl.replaceChildren();
       createElement(this.bodyEl, "div", "lacan-french-lookup-error", error?.message || "查询失败，请重试。");
       this.button(this.bodyEl, "重试", "lacan-french-lookup-retry", () => this.loadMode(this.generation));
+      if (mode === "dictionary" && error?.code !== "INVALID_QUERY") {
+        const note = createElement(this.bodyEl, "div", "lacan-french-lookup-note", "已安装客户端？");
+        const native = createElement(note, "a", "lacan-french-lookup-native", `打开${this.profile.label}助手`);
+        native.href = `eudic-${lookup.language === "de" ? "de" : "fr"}://dict/${encodeURIComponent(lookup.query)}`;
+        native.target = "_blank";
+        native.rel = "noopener noreferrer";
+      }
       this.updateSaveButton();
       this.position();
     }
@@ -579,13 +616,13 @@ class FrenchLookupPopup {
     this.titleEl.textContent = headword;
     this.formEl.textContent = this.lookup.selection !== headword ? `原文：${this.lookup.selection} → 词条：${headword}` : "";
     this.phoneticEl.textContent = result?.phonetic || "";
-    this.sourceEl.textContent = result?.source || "法语助手在线词典";
-    this.detailEl.href = dictionaryUrl(headword);
+    this.sourceEl.textContent = result?.source || `${this.profile.label}助手在线词典`;
+    this.detailEl.href = dictionaryUrl(headword, this.lookup.language);
     this.renderGrammar(result?.grammar);
     const definitions = Array.isArray(result?.definitions) ? result.definitions : [];
     if (definitions.length) {
       const list = createElement(this.bodyEl, "ol", "lacan-french-lookup-definitions");
-      for (const definition of definitions) appendDictionaryText(createElement(list, "li"), definition, result.glyphs);
+      for (const definition of definitions) appendDictionaryText(createElement(list, "li"), definition, result.glyphs, this.lookup.language);
     } else {
       createElement(this.bodyEl, "div", "lacan-french-lookup-empty", result?.suggestions?.length ? "该词形有以下候选词条，请选择：" : "暂无可显示的词典释义，可打开原站查看或切换语境翻译。");
     }
@@ -596,7 +633,7 @@ class FrenchLookupPopup {
         const word = typeof suggestion === "string" ? suggestion : suggestion.headword;
         if (!word) continue;
         this.button(suggestions, word, "lacan-french-lookup-suggestion", () => (
-          this.showLookup({ ...this.lookup, query: word }, this.anchorRect, { mode: "dictionary", doc: this.popupEl.ownerDocument })
+          this.showLookup({ ...this.lookup, query: word }, this.anchorRect, { mode: "dictionary", doc: this.popupEl.ownerDocument, pinned: this.pinned })
         ));
       }
     }
@@ -631,11 +668,11 @@ class FrenchLookupPopup {
     const saved = this.saved && this.savedCategoryId === this.currentWordbookId();
     this.saveButton.disabled = this.saving || this.syncingWordbook || !this.saveTarget || saved;
     this.saveButton.textContent = this.syncingWordbook ? "正在同步…" : saved ? "★ 已加入" : this.saving ? "正在加入…" : this.hasPendingWordbookSave() ? "重试同步" : "☆ 加入生词本";
-    this.saveButton.title = this.saveTarget ? `收藏词条：${this.saveTarget}` : "先选择词典词条，再加入欧路法语生词本";
+    this.saveButton.title = this.saveTarget ? `将 ${this.saveTarget} 加入${this.profile.label}生词本` : `先选择词典词条，再加入欧路${this.profile.label}生词本`;
   }
 
   currentWordbookId() {
-    return String(this.plugin.settings.frenchLookupWordbookId || "0");
+    return String(this.plugin.settings[this.profile.bookId] || "0");
   }
 
   hasPendingWordbookSave() {
@@ -652,17 +689,17 @@ class FrenchLookupPopup {
     this.syncingWordbook = true;
     this.updateSaveButton();
     try {
-      const saved = await this.service.isWordInWordbook(word, categoryId, { signal: this.dictionaryAbortController.signal });
+      const saved = await this.service.isWordInWordbook(word, categoryId, { signal: this.dictionaryAbortController.signal, language: this.lookup.language });
       if (!isCurrent() || categoryId !== this.currentWordbookId()) return;
       this.saved = saved;
       this.savedCategoryId = categoryId;
       if (this.hasPendingWordbookSave()) {
         this.statusEl.textContent = saved
-          ? `已将 ${word} 加入欧路法语生词本，并同步当前状态。`
+          ? `已将 ${word} 加入欧路${this.profile.label}生词本，并同步当前状态。`
           : `已提交 ${word}，当前生词本尚未确认收录，请重试同步。`;
         if (saved) this.pendingWordbookSave = null;
       } else {
-        this.statusEl.textContent = saved ? `${word} 已在当前欧路法语生词本中。` : "";
+        this.statusEl.textContent = saved ? `${word} 已在当前欧路${this.profile.label}生词本中。` : "";
       }
     } catch (error) {
       if (!isCurrent() || categoryId !== this.currentWordbookId()) return;
@@ -691,7 +728,7 @@ class FrenchLookupPopup {
     this.statusEl.textContent = "";
     try {
       if (!this.hasPendingWordbookSave()) {
-        await this.service.addWord(word, categoryId);
+        await this.service.addWord(word, categoryId, { language: this.lookup.language });
         if (generation !== this.generation || !this.popupEl) return;
         this.pendingWordbookSave = { word, categoryId };
       }

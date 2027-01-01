@@ -50,7 +50,7 @@ async function run() {
     saveSettings: async () => saves.push(JSON.stringify(plugin.settings)),
   };
   const modal = openEudicTokenModal(plugin, () => { refreshed += 1; });
-  assert.strictEqual(links[0].attr.href, "https://my.frdic.com/OpenAPI/Authorization");
+  assert.strictEqual(links[0].attr.href, "https://my.eudic.net/OpenAPI/Authorization");
   assert.strictEqual(links[0].text, links[0].attr.href, "the acquisition address must be visible in the credential dialog");
   const input = rows.find((row) => row.name === "授权码").controls[0];
   assert.strictEqual(input.inputEl.type, "password");

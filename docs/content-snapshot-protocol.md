@@ -4,10 +4,22 @@
 
 | 文库 | 公开 GET 路径 | 站点发布目录 | 插件内的同步目录 |
 | --- | --- | --- | --- |
-| 拉康研讨班 | `/wp-json/lctp/v1/project` | `/lctp-library/` | `project-sync/` |
+| 拉康研讨班 | `/wp-json/lctp/v1/lacanseminar` | `/lctp-library/` | `project-sync/` |
 | 弗洛伊德全集 | `/wp-json/lctp/v1/freud` | `/fctp-library/` | `project-sync/freud/` |
 
 两个入口由 `wordpress/lctp-library-sync.php` 注册。各文库拥有独立的版本指针、不可变发布目录、目录缓存、同步基线和恢复日志。客户端按选中的文库验证目录类型和允许的文件路径。两套阅读文件可以共存于同一 Obsidian 库，路径相同的本地差异文件受同步保护。
+
+## 项目配置与旧接口迁移
+
+把 `wordpress/lctp-library-sync.php` 和 [lctp-catalog.json](../wordpress/lctp-catalog.json) 一起安装到站点的 `wp-content/mu-plugins/`。每次 GET [项目配置](https://kotoba-rin.com/wp-json/lctp/v1/catalog) 都重新读取 JSON 并返回 `Cache-Control: no-store`。只填写公开资料，切勿把个人设置、令牌或私有地址写入该文件。修改后先验证 JSON，再用同目录临时文件原子替换，核对接口结果与本地配置，并在插件内刷新目录。文件缺失、超过 4 MiB、顶层格式无效或使用符号链接时，接口返回 503。
+
+拉康旧地址 `/wp-json/lctp/v1/project` 默认提示更新。分阶段上线时按以下顺序操作。
+
+1. 先备份原文件到站点公开目录外，在 MU 插件目录创建空文件 `lctp-project-transition.flag`，再安装新配置和 PHP。标记存在时，旧地址继续提供拉康文库，供新版公开下载前的旧客户端使用。
+2. 核对拉康新旧入口的版本、ETag 和文件清单校验值。临时给旧版测试库的同步地址加上 `?upgrade=preview`，在 Obsidian 里确认升级提示。新版的空库应只通过新入口读取拉康文库。
+3. 确认新版可下载后，将标记移出 MU 插件目录，直接请求旧地址复查升级提示。需要恢复旧版同步时，放回标记即可。
+
+0.2.17 对非 200 响应只显示 HTTP 状态码。旧接口因此以 200 返回 `code: lctp_plugin_update_required` 和中文 `message`，同时指向同源的只读提示清单 `/wp-json/lctp/v1/project/update-required`。清单唯一的路径是允许目录以外的提示文字，没有可下载的文件。旧插件会在验证路径时显示“同步清单包含未授权文件”及更新说明，此时尚未替换目录缓存或写入正文。两个提示响应均禁止缓存。
 
 ## 弗洛伊德全集的 Jenkins 发布
 

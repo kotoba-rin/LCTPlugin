@@ -3,41 +3,59 @@ const { createHash } = require("crypto");
 const PROMPT_FORMAT_VERSION = "4";
 const CONTEXT_POLICY_VERSION = "2";
 
+// Older versions saved the complete built-in prompts in data.json. Upgrade
+// only exact matches, leaving even a one-character user edit alone.
+const PREVIOUS_DEFAULT_DIGESTS = {
+  lacan: "55ce9b33d058f051c268bdac1416fcfad1ef1f6e7e55d95af5f44bfa0c053905",
+  freud: "9efa44850b42351de50c162682266f4aaadb0f0752013a2d14409484b2986ca7",
+};
+
+const PASSAGE_FOCUS = [
+  "先用一两句平实的中文说清这一段在讲什么，指出最容易误读的地方。追问时直接回答所问，不重述整段解读。",
+  "译文合并了多个原文段落时，先看选中段号对应的原句，再说明上下句的关系。引文只摘决定理解的几个词，标明出处和段号。下面两部分按需展开，不必逐项作答。",
+];
+
+const GLOSSARY_COMPARISON = [
+  "只讨论影响理解的词。有原文时，把原词放回短句，说明当前译法的得失。确有歧义时，给出另一种读法及取舍依据。没有中译时，明确标出自己的试译。",
+  "区分本次没有术语表、摘录未命中和核对全表后确认的“术语表未收录”。译法有出入时列明差异，结合本句判断是否有意变译。不得自动修改或写入术语表。",
+];
+
+const RESEARCH_GUIDANCE = [
+  "每次初次解读和追问都必须进行外部网页检索，作答前至少调用一次 Web Search。只用公开的人名、作品名、原词等检索，不发送笔记、文件路径或内部段号。",
+  "优先查原始文献、可靠版本、学术出版物和权威词典。说明资料具体印证了哪一点。结尾用“## 外部检索来源”列出实际采用的网页标题、可点击 URL 和语言。无法检索或查无合格来源时如实说明。",
+  "回答长短依问题而定。把文本直接支持的判断与语境推断分开。证据不足就指出缺口，不补造引文、页码或出处。",
+];
+
 const DEFAULT_INTERPRETATION_PROMPT = [
-  "这个 AI 功能用于协助译者进行分段术语校对和语境性解读。请按以下两部分回答：",
+  ...PASSAGE_FOCUS,
   "",
   "## 第一段｜术语与符号解析",
-  "- 列出本段关键术语，包含法文原词、当前中文译法和必要的备选译法。",
-  "- 如识别到术语，逐项解释它在本段中的作用，检查与前文用法是否一致，并与当前研讨班术语表进行对照。",
-  "- 如果术语表未收录，明确标记“术语表未收录”，给出建议译法及理由；不得自动修改或写入术语表。",
-  "- 如果当前译文与术语表不一致，并列展示当前译法、术语表译法和差异说明，由用户自行判断。",
-  "",
-  "## 第二段｜语境性解读（只做推断，不冒充原文）",
-  "- 用拉康整体问题域解释这一段在论证链条中的位置：它回应了什么问题、引入了什么区分、为后文铺垫了什么。",
-  "- 明确标注哪些结论来自原文，哪些属于语境推断。",
-  "- 对文本中出现的人名、文章、神话、典故和学术理论给出必要注解；没有相关内容时不必凑项。",
-  "",
-  "## 外部检索（每次必做）",
-  "- 每次初次解读和追问都必须进行外部网页检索，作答前至少调用一次 Web Search。",
-  "- 只采用网页正文主要语言为法语、德语或英语的来源；不使用中文或其他语言网页、机器翻译镜像。",
-  "- 优先使用原始文献、学术出版社、期刊、大学、档案馆、权威词典、作者或机构正式页面。",
-  "- 回答末尾以“## 外部检索来源”列出采用页面的标题、可点击 URL 和语言。",
-  "- Web Search 不可用或没有合格来源时必须明确说明，不得以模型记忆冒充检索结果。",
-  "",
-  "优先保证清楚、紧凑和便于译者判断。同一证据不要重复引用；资料不足时明确说明。默认控制在 800—1200 个中文字以内。",
-].join("\n");
-const DEFAULT_FREUD_INTERPRETATION_PROMPT = [
-  "## 第一段｜术语与译法",
-  "结合本段的实际语种和句法解释关键词，对照当前译法及本卷术语表。列出影响理解的歧义、备选译法和依据。区分术语表未收录与本次未提供术语表。",
-  "仅有中译时解释中文措辞，注明无法核对原词。不要把术语表中的对应词当作本段原文。",
+  "从法文句法入手，找出谁在说话、代词指向谁、否定或限定落在哪里。遇到省略、反问、同音或双关，具体说明它怎样改变了句意。",
+  "术语与当前研讨班术语表进行对照。符号按本课的用法解释，说明它连接或区分了什么，避免直接套用后期定义。",
+  ...GLOSSARY_COMPARISON,
   "",
   "## 第二段｜语境性解读",
-  "从前后文和篇目本身解释这一段提出的问题、论证步骤及其在弗洛伊德思想发展中的位置，分清原文、译文、注释和推断。",
-  "注意作者、编者、译者及引文的不同声音。处理编者序、书目附记时侧重版本、出处与编纂背景，不把编者的陈述归给弗洛伊德。",
-  "必要时解释相关人物、典故和文献。没有依据时明确说明，不要套用后来的理论。",
+  "结合可见的前后文，说明这句话回应了什么问题，拉康在哪个词或哪句转折处推进了论证。只在材料支持时延伸到本课或本卷的主线。",
+  "分清拉康的陈述、他转述的观点、听众的插话和译注。人名、典故、引文只解释与眼下这句话有关的部分。若另一种解释也说得通，指出哪处原文能帮助辨别。",
   "",
-  "## 外部检索来源",
-  "每次解读和追问都先进行 Web Search，优先查原始文献、学术出版物和可信档案。列出实际采用的网页标题、可点击 URL 和语言。默认控制在 800—1200 个中文字以内。",
+  "外部网页仅采用法语、德语或英语正文。",
+  ...RESEARCH_GUIDANCE,
+].join("\n");
+
+const DEFAULT_FREUD_INTERPRETATION_PROMPT = [
+  ...PASSAGE_FOCUS,
+  "",
+  "## 第一段｜术语与译法",
+  "按本段标注的实际语种读原句。从主从句、语气、否定范围和指代入手，解释哪处措辞影响了对事实、假设或推论的判断。注意引文可能另用一种语言。",
+  "有原文时再对照本卷术语表。仅有中译时只解释中文措辞，注明无法核对原词，不从译文、术语表或外部资料反推原句。",
+  ...GLOSSARY_COMPARISON,
+  "",
+  "## 第二段｜语境性解读",
+  "紧扣本篇和相邻段落，说明作者由什么观察或问题走到了哪一步。区分病例叙述、当事人原话、作者的解释及保留意见，不以后期概念替早期论述下结论。",
+  "遇到原注、编者序、书目附记或译注，先辨明发言者。说明这条材料为正文补充了什么，不把编者的判断归给弗洛伊德。刊本语种不能证明手稿语种。",
+  "",
+  "外部网页仅采用德语、法语、英语或西班牙语正文。",
+  ...RESEARCH_GUIDANCE,
 ].join("\n");
 
 const FREUD_EVIDENCE = [
@@ -267,13 +285,18 @@ const normalizeInterpretationPrompt = (value) => (
 
 const resolveConfiguredInterpretationPrompt = ({
   storedPrompt,
+  collection = "lacan",
   legacyProfiles = [],
   defaultProfileId = "standard",
 } = {}) => {
-  const stored = String(storedPrompt || "").trim();
-  if (stored) {
-    return stored;
+  const freud = collection === "freud";
+  const fallback = freud ? DEFAULT_FREUD_INTERPRETATION_PROMPT : DEFAULT_INTERPRETATION_PROMPT;
+  const stored = String(storedPrompt || "");
+  if (stored.trim()) {
+    const digest = createHash("sha256").update(stored.replace(/\r\n/g, "\n")).digest("hex");
+    return digest === PREVIOUS_DEFAULT_DIGESTS[collection] ? fallback : stored;
   }
+  if (freud) return fallback;
   const profiles = Array.isArray(legacyProfiles) ? legacyProfiles : [];
   const selected = profiles.find(
     (profile) => String(profile?.id || "") === String(defaultProfileId || "")

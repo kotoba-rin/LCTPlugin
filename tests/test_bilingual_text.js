@@ -52,6 +52,17 @@ async function run() {
     translation.content = "---\nsource_language: fr\n---\n<!-- 译文 -->";
     assert.equal(await readBilingualText(vault, paths), null, "metadata alone is not a Chinese text");
   }
+  const germanPath = bilingualPaths("texts/another-author/original/Leçon-01.md");
+  const projects = { example: { language: "de", volumes: [{ slug: "another-author" }] } };
+  files.get(germanPath.originalPath).content = "<!-- source-language: de -->\n<!-- id: sample-01 -->\nGuten Tag.";
+  files.get(germanPath.translationPath).content = "source_language: de-DE\n<!-- id: sample-01 -->\n你好。";
+  const pair = await readBilingualText(vault, germanPath, projects);
+  assert.equal(pair.originalLanguage, "de");
+  assert.equal(pair.originalLabel, "德语原文");
+  assert.equal(pair.originals[0].primaryId, "sample-01");
+  assert.equal(await readBilingualText(vault, germanPath), null, "an unconfigured generic pair keeps the French default");
+  files.get(germanPath.translationPath).content = "source_language: fr\n<!-- id: sample-01 -->\n你好。";
+  assert.equal(await readBilingualText(vault, germanPath, projects), null, "a mismatched language must not be presented as German");
   console.log("bilingual text discovery tests passed");
 }
 

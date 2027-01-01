@@ -138,7 +138,7 @@ assert.match(
 );
 assert.match(
   source,
-  /renderSettingsTabs\(containerEl\);[\s\S]{0,500}activeSettingsTab\s*===\s*"ai"[\s\S]{0,300}renderSegmentAiSettings\(containerEl\)[\s\S]{0,100}return;/,
+  /id: "ai", label: "AI 功能", render: this\.renderSegmentAiSettings[\s\S]{0,800}renderTabs\(containerEl,[\s\S]{0,120}current\.render\.call\(this, containerEl\);/,
   "plugin settings should isolate AI functions in their own tab"
 );
 assert.match(
@@ -191,12 +191,12 @@ assert.match(
 );
 assert.match(
   source,
-  /setName\("解读提示词"\)[\s\S]{0,1200}\.addTextArea\([\s\S]{0,600}\.setValue\(\s*this\.plugin\.settings\.segmentAiPrompt/,
+  /setName\("拉康研讨班解读提示词"\)[\s\S]{0,1200}\.addTextArea\([\s\S]{0,600}\.setValue\(\s*this\.plugin\.settings\.segmentAiPrompt/,
   "AI settings should expose the complete global prompt in one editable field"
 );
 assert.ok(
   source.includes(
-    "默认功能：术语与符号对照 + 语境性解读。术语表只读，缺项或不一致只提示，由用户判断是否修改。"
+    "默认先解释选中段落，再结合原句、术语和前后文说明依据。术语表只读，译法由你判断。"
   ),
   "AI settings should state the feature's translation-analysis position and read-only glossary boundary"
 );

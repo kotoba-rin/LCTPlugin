@@ -1,6 +1,5 @@
-const DICTIONARY_ORIGIN = "https://www.frdic.com";
+const { dictionaryUrl, glyphUrl, lookupProfile } = require("./eudic-languages");
 const OPEN_API_ORIGIN = "https://api.frdic.com";
-const SOURCE_LABEL = "法语助手在线词典";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_LIMIT = 80;
 const MAX_DEFINITION_LENGTH = 2000;
@@ -22,7 +21,7 @@ function normalizeFrenchQuery(value) {
     .replace(/[\u2010-\u2011]/g, "-")
     .replace(/\s+/g, " ");
   if (!query || query.length > 80 || !/\p{Script=Latin}/u.test(query) || !/^[\p{Script=Latin}\p{M}'’ʼ -]+$/u.test(query)) {
-    throw new FrenchDictionaryError("INVALID_QUERY", "请选择一个法语单词或短语（最多 80 个字符）。");
+    throw new FrenchDictionaryError("INVALID_QUERY", "请选择一个法语或德语单词或短语（最多 80 个字符）。");
   }
   return query;
 }
@@ -30,13 +29,9 @@ function normalizeFrenchQuery(value) {
 function normalizeWordbookId(value) {
   const category = String(value ?? "").trim();
   if (!category || category.length > 128 || !/^[\w:-]+$/.test(category)) {
-    throw new FrenchDictionaryError("INVALID_WORDBOOK", "请选择有效的法语生词本。");
+    throw new FrenchDictionaryError("INVALID_WORDBOOK", "请选择有效的生词本。");
   }
   return category;
-}
-
-function dictionaryUrl(word) {
-  return `${DICTIONARY_ORIGIN}/dicts/fr/${encodeURIComponent(word)}`;
 }
 
 function defaultParseHtml(html) {
@@ -51,23 +46,18 @@ function imageAttribute(tag, name) {
   return match ? match[1] ?? match[2] ?? match[3] ?? "" : "";
 }
 
-function safeGlyph(tag) {
+function safeGlyph(tag, language) {
   if (!imageAttribute(tag, "class").split(/\s+/).includes("dictimgtoword")) return null;
-  try {
-    const url = new URL(imageAttribute(tag, "src"), DICTIONARY_ORIGIN);
-    if (url.origin !== DICTIONARY_ORIGIN || url.username || url.password || url.search || url.hash
-      || !/^\/tmp\/wordimg\/[A-Za-z0-9@=_+\-]{1,128}\.png$/.test(url.pathname)) return null;
-    const dimension = (name) => {
-      const value = imageAttribute(tag, name);
-      return /^\d{1,3}$/.test(value) && Number(value) > 0 && Number(value) <= 128 ? Number(value) : null;
-    };
-    return { src: url.href, width: dimension("width"), height: dimension("height"), alt: "词典字图" };
-  } catch {
-    return null;
-  }
+  const src = glyphUrl(imageAttribute(tag, "src"), language);
+  if (!src) return null;
+  const dimension = (name) => {
+    const value = imageAttribute(tag, name);
+    return /^\d{1,3}$/.test(value) && Number(value) > 0 && Number(value) <= 128 ? Number(value) : null;
+  };
+  return { src, width: dimension("width"), height: dimension("height"), alt: "词典字图" };
 }
 
-function inertHtml(html) {
+function inertHtml(html, language) {
   // This document is only read, never mounted. Drop executable/loading elements
   // before DOMParser. Only known dictionary glyph URLs become structured images;
   // the UI constructs those images itself instead of receiving server HTML.
@@ -78,7 +68,7 @@ function inertHtml(html) {
   const prepared = html
     .replace(/<(script|style|noscript|iframe|object)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<img\b[^>]*>/gi, (tag) => {
-      const glyph = safeGlyph(tag);
+      const glyph = safeGlyph(tag, language);
       if (!glyph) return '<span data-french-dictionary-image="true">〔图文〕</span>';
       const key = `${glyph.src}|${glyph.width}|${glyph.height}`;
       if (!bySource.has(key)) {
@@ -110,14 +100,16 @@ function cleanLine(text) {
   return String(text || "").replace(/\s+/g, " ").trim();
 }
 
-function suggestionsFrom(document) {
+function suggestionsFrom(document, language) {
+  const { origin } = lookupProfile(language);
   const suggestions = [];
-  for (const anchor of document.querySelectorAll(".suggestion-list a, .spellHint a")) {
+  for (const anchor of document.querySelectorAll(".suggestion-list a, .spellHint a, #cg-org a")) {
     const headword = cleanLine(plainText(anchor));
     const href = anchor.getAttribute("href") || "";
     try {
-      const url = new URL(href, DICTIONARY_ORIGIN);
-      if (url.origin !== DICTIONARY_ORIGIN || !/^\/dicts\/(?:fr|search)\//i.test(url.pathname)) continue;
+      const url = new URL(href, origin);
+      if (url.origin !== origin || url.username || url.password
+        || !(url.pathname.startsWith(`/dicts/${language}/`) || url.pathname.startsWith("/dicts/search/"))) continue;
       normalizeFrenchQuery(headword);
       if (!suggestions.some((item) => item.headword === headword)) {
         suggestions.push({ headword, sourceUrl: url.href });
@@ -130,30 +122,34 @@ function suggestionsFrom(document) {
   return suggestions;
 }
 
-function parseFrenchDictionaryHtml(html, query, parseHtml = defaultParseHtml) {
+function parseFrenchDictionaryHtml(html, query, parseHtml = defaultParseHtml, language = "fr") {
+  const source = `${lookupProfile(language).label}助手在线词典`;
   const normalized = normalizeFrenchQuery(query);
   if (typeof html !== "string" || !html.trim() || html.length > 2_000_000) {
     throw new FrenchDictionaryError("BAD_RESPONSE", "在线词典返回了无法识别的数据。");
   }
-  const prepared = inertHtml(html);
+  const prepared = inertHtml(html, language);
   const document = parseHtml(prepared.html);
   if (!document?.querySelector || !document?.querySelectorAll) {
     throw new FrenchDictionaryError("BAD_RESPONSE", "在线词典返回了无法识别的数据。");
   }
   const entry = document.querySelector("#ExpFCchild, #ExpFCChild");
-  const suggestions = suggestionsFrom(document);
+  const suggestions = suggestionsFrom(document, language);
   if (!entry && !suggestions.length) {
     const visibleText = plainText(document.querySelector("body") || document);
+    if (/登录[_ -]*[德法]语助手/.test(plainText(document.querySelector("title")))) {
+      throw new FrenchDictionaryError("ACCESS_RESTRICTED", "在线词典要求登录，请打开原站查看。");
+    }
     if (/(安全验证|人机验证|请输入验证码|访问过于频繁|验证您是真人|checking your browser|verify you are human|captcha challenge|access denied)/i.test(visibleText)) {
       throw new FrenchDictionaryError("ACCESS_RESTRICTED", "在线词典暂时限制访问，请打开原站查看。");
     }
-    throw new FrenchDictionaryError("NOT_FOUND", "法语助手在线词典未找到该词。");
+    throw new FrenchDictionaryError("NOT_FOUND", `${source}未找到该词。`);
   }
   const grammar = entry
     ? Array.from(entry.querySelectorAll(".cara, .syno"), (node) => cleanLine(plainText(node))).filter(Boolean)
-    : ["原站提供多个匹配词条，请选择。"];
+    : [document.querySelector("#cg-org") ? "原站提供了动词原形，请选择查看释义。" : "请从原站提供的候选词条中选择。"];
   const headword = cleanLine(plainText(document.querySelector(".explain-Word .word"))) || normalized;
-  if (headword.toLocaleLowerCase("fr") !== normalized.toLocaleLowerCase("fr")) {
+  if (headword.toLocaleLowerCase(language) !== normalized.toLocaleLowerCase(language)) {
     grammar.unshift(`原站匹配词头：${headword}（查询：${normalized}）`);
   }
   const spellingHint = cleanLine(plainText(document.querySelector(".spellHint")));
@@ -162,7 +158,7 @@ function parseFrenchDictionaryHtml(html, query, parseHtml = defaultParseHtml) {
     ? plainText(entry, { skipGrammar: true, skipExamples: true })
     : Array.from(document.querySelectorAll(".suggestion-list li"), (node) => cleanLine(plainText(node))).join("\n");
   const lines = definitionText
-    .replace(/法\s*语\s*助\s*手\s*版\s*权\s*所\s*有[\s\S]*$/, "")
+    .replace(/(?:[法德]\s*语\s*助\s*手|www\.godic\.net)\s*版\s*权\s*所\s*有[\s\S]*$/, "")
     .split(/\n+/)
     .map(cleanLine)
     .filter(Boolean);
@@ -193,8 +189,8 @@ function parseFrenchDictionaryHtml(html, query, parseHtml = defaultParseHtml) {
     ambiguous: !entry && suggestions.length > 0,
     partial,
     truncated,
-    sourceUrl: dictionaryUrl(normalized),
-    source: SOURCE_LABEL,
+    sourceUrl: dictionaryUrl(normalized, language),
+    source, language,
   };
 }
 
@@ -241,7 +237,7 @@ class FrenchDictionaryService {
         throw new FrenchDictionaryError("ACCESS_RESTRICTED", kind === "api" ? "欧路服务暂时限制访问，请稍后再试。" : "在线词典暂时限制访问，请打开原站查看。");
       }
       if (kind === "dictionary" && status === 404) {
-        throw new FrenchDictionaryError("NOT_FOUND", "法语助手在线词典未找到该词。");
+        throw new FrenchDictionaryError("NOT_FOUND", "在线词典未找到该词。");
       }
       throw new FrenchDictionaryError("SERVICE_ERROR", kind === "api" ? "欧路 API 请求失败，请稍后再试。" : "在线词典请求失败，请稍后再试。");
     } catch (error) {
@@ -254,22 +250,23 @@ class FrenchDictionaryService {
     }
   }
 
-  async lookup(value, { signal } = {}) {
+  async lookup(value, { signal, language = "fr" } = {}) {
     if (signal?.aborted) throw lookupAborted();
     const query = normalizeFrenchQuery(value);
-    const cached = this.cache.get(query);
+    const url = dictionaryUrl(query, language);
+    const cached = this.cache.get(url);
     if (cached && this.now() - cached.time < CACHE_TTL_MS) return copyEntry(cached.entry);
-    this.cache.delete(query);
-    const response = await this.request({ url: dictionaryUrl(query), method: "GET" }, "dictionary", { signal });
+    this.cache.delete(url);
+    const response = await this.request({ url, method: "GET" }, "dictionary", { signal });
     if (signal?.aborted) throw lookupAborted();
     let entry;
     try {
-      entry = parseFrenchDictionaryHtml(response.text, query, this.parseHtml);
+      entry = parseFrenchDictionaryHtml(response.text, query, this.parseHtml, language);
     } catch (error) {
       if (error instanceof FrenchDictionaryError) throw error;
       throw new FrenchDictionaryError("BAD_RESPONSE", "在线词典返回了无法识别的数据。");
     }
-    this.cache.set(query, { time: this.now(), entry });
+    this.cache.set(url, { time: this.now(), entry });
     while (this.cache.size > CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value);
     return copyEntry(entry);
   }
@@ -301,28 +298,31 @@ class FrenchDictionaryService {
     }
   }
 
-  async listWordbooks() {
-    const result = await this.authorizedRequest("/studylist/category?language=fr", "GET");
+  async listWordbooks(language = "fr") {
+    lookupProfile(language);
+    const result = await this.authorizedRequest(`/studylist/category?language=${language}`, "GET");
     if (!Array.isArray(result.data)) {
       throw new FrenchDictionaryError("BAD_RESPONSE", "欧路 API 返回了无法识别的生词本列表。");
     }
-    return result.data.filter((item) => item && ["string", "number"].includes(typeof item.id))
+    return result.data.filter((item) => item && (!item.language || item.language === language) && ["string", "number"].includes(typeof item.id))
       .map((item) => ({ id: String(item.id), name: String(item.name || "未命名生词本") }));
   }
 
-  async addWord(value, categoryId = "0") {
+  async addWord(value, categoryId = "0", { language = "fr" } = {}) {
+    const { label } = lookupProfile(language);
     const word = normalizeFrenchQuery(value);
     const category = normalizeWordbookId(categoryId);
     await this.authorizedRequest("/studylist/words", "POST", {
-      language: "fr", category_id: category, items: [{ word, star: 1 }],
+      language, category_id: category, items: [{ word, star: 1 }],
     });
-    return { ok: true, message: "已加入法语生词本。" };
+    return { ok: true, message: `已加入${label}生词本。` };
   }
 
-  async isWordInWordbook(value, categoryId = "0", { signal } = {}) {
+  async isWordInWordbook(value, categoryId = "0", { signal, language = "fr" } = {}) {
+    lookupProfile(language);
     const word = normalizeFrenchQuery(value);
     const category = normalizeWordbookId(categoryId);
-    const params = new URLSearchParams({ language: "fr", word });
+    const params = new URLSearchParams({ language, word });
     const result = await this.authorizedRequest(`/studylist/word?${params}`, "GET", undefined, { allowNotFound: true, signal });
     if (result === null) return false;
     // The official example is a top-level word object; its field table also
@@ -332,8 +332,8 @@ class FrenchDictionaryService {
     const entries = Array.isArray(data) ? data : [data];
     const invalidResponse = () => new FrenchDictionaryError("BAD_RESPONSE", "欧路 API 返回了无法识别的生词状态。");
     for (const entry of entries) {
-      if (!entry || typeof entry.word !== "string"
-        || entry.word.normalize("NFC").trim().toLocaleLowerCase("fr") !== word.toLocaleLowerCase("fr")
+      if (!entry || typeof entry.word !== "string" || (entry.language && entry.language !== language)
+        || entry.word.normalize("NFC").trim().toLocaleLowerCase(language) !== word.toLocaleLowerCase(language)
         || !Number.isInteger(entry.star) || entry.star < 0 || entry.star > 5
         || !Array.isArray(entry.category_ids)) throw invalidResponse();
       try {

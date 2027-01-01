@@ -253,4 +253,50 @@ async function upgradeSupplement() {
   }
 }
 
-upgradeSupplement().then(run).catch((error) => { console.error(error); process.exitCode = 1; });
+async function localVolumes() {
+  const { COLLECTIONS } = require("../src/library-config");
+  const { findFreudLesson, findFreudPath } = require("../src/freud-reading");
+  const localSupplement = supplementOriginal.replace(/^supplement/, "texts");
+  const localPreface = "texts/" + slug + "/original/" + preface.split("/").at(-1);
+  const localBibliography = "texts/" + slug + "/original/" + bibliography.split("/").at(-1);
+  const storage = vault();
+  const previous = create(storage, release());
+  await previous.syncLesson(supplementOriginal);
+  await previous.syncLesson(preface);
+  const engine = create(storage, release(), { project: COLLECTIONS.freud });
+  const catalog = await engine.readCachedCatalog();
+  assert.equal(catalog.lessonCount, 4);
+  assert(catalog.seminars.every(volume => volume.rootPath === "texts/" + volume.slug));
+  assert.equal(findFreudLesson(catalog, "freud-nb-01-0001").key, localSupplement);
+  assert.equal(findFreudLesson(catalog, "gw-ed-01-0001").key, localPreface);
+  assert.equal(findFreudLesson(catalog, "gw-bib-01-0001").key, localBibliography);
+  const before = await engine.readSyncState();
+  storage.write(supplementPath, "保留在旧目录的笔记");
+  const offline = create(storage, { transport: async () => assert.fail("no request before checking old files") },
+    { project: COLLECTIONS.freud });
+  const skip = await offline.syncLesson(localSupplement, { currentCatalog: catalog });
+  assert(skip.skippedFiles.some(file => file.path === supplementPath && file.reason === "local_modified"));
+  assert.deepEqual(await engine.readSyncState(), before);
+  assert(!storage.files.has(localSupplement));
+  storage.write(supplementPath, content[supplementPath]);
+  for (const path of [localSupplement, localPreface, localBibliography]) {
+    const result = await engine.syncLesson(path, { currentCatalog: catalog });
+    assert.equal(result.added, 2);
+    assert(result.scopePaths.every(file => file.startsWith("texts/")));
+  }
+  assert.equal(storage.text(localSupplement), content[supplementOriginal]);
+  assert.equal(storage.text(localPreface), content[preface]);
+  assert.equal(storage.text(localBibliography), content[bibliography]);
+  assert.equal(storage.text(preface), content[preface], "old downloads are never deleted");
+  assert.equal(storage.text(supplementPath), content[supplementPath]);
+  assert.deepEqual(await engine.readCachedCatalog(), catalog);
+  const reader = { getMarkdownFiles: () => [...storage.files.keys()].map(path => ({ path })) };
+  assert.equal(findFreudPath(reader, "gw-ed-01-0001", "original"), localPreface);
+  assert.equal(findFreudPath(reader, "freud-nb-01-0001", "original"), localSupplement);
+  assert.equal((await engine.initializeSeminar(supplement)).added, 1);
+  assert.equal(storage.text(glossary.replace(/^supplement/, "texts")), content[glossary]);
+  const corrupt = create(vault(), release({ ...content, [localPreface]: "collision" }), { project: COLLECTIONS.freud });
+  await assert.rejects(corrupt.getCatalog(), /冲突/);
+}
+
+localVolumes().then(upgradeSupplement).then(run).catch((error) => { console.error(error); process.exitCode = 1; });

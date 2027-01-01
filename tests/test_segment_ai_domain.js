@@ -10,6 +10,7 @@ const domainModulePath = path.join(
 
 const {
   DEFAULT_INTERPRETATION_PROMPT,
+  DEFAULT_FREUD_INTERPRETATION_PROMPT,
   InterpretationPromptBuilder,
   InterpretationSessionStore,
   PROMPT_VERSION,
@@ -68,6 +69,26 @@ const promptBuilder = new InterpretationPromptBuilder();
 const initial = promptBuilder.buildInitial(context);
 
 assert.strictEqual(initial.promptVersion, PROMPT_VERSION);
+for (const [collection, defaultPrompt] of [
+  ["lacan", DEFAULT_INTERPRETATION_PROMPT],
+  ["freud", DEFAULT_FREUD_INTERPRETATION_PROMPT],
+]) {
+  assert.match(defaultPrompt, /选中段号对应的原句/);
+  assert.match(defaultPrompt, /追问时直接回答所问/);
+  assert.match(defaultPrompt, /摘录未命中/);
+  assert.match(defaultPrompt, /不发送笔记、文件路径或内部段号/);
+  assert.doesNotMatch(defaultPrompt, /800—1200/);
+  const storedPrompt = "  " + defaultPrompt + "只回答我在问的问题。\r\n";
+  assert.equal(resolveConfiguredInterpretationPrompt({ collection, storedPrompt }), storedPrompt);
+  assert.equal(resolveConfiguredInterpretationPrompt({ collection, storedPrompt: " " }), defaultPrompt);
+}
+assert.match(DEFAULT_INTERPRETATION_PROMPT, /同音或双关/);
+assert.match(DEFAULT_FREUD_INTERPRETATION_PROMPT, /实际语种/);
+assert.match(DEFAULT_FREUD_INTERPRETATION_PROMPT, /不把编者的判断归给弗洛伊德/);
+assert.equal(resolveConfiguredInterpretationPrompt({
+  collection: "freud",
+  legacyProfiles: [{ id: "standard", additionalInstruction: "旧的研讨班提示词" }],
+}), DEFAULT_FREUD_INTERPRETATION_PROMPT);
 assert.match(
   DEFAULT_INTERPRETATION_PROMPT,
   /第一段｜术语与符号解析/

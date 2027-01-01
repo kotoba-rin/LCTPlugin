@@ -6,7 +6,7 @@
 
 | 文库 | 公开版本接口 | 管理员统计接口 |
 | --- | --- | --- |
-| 拉康研讨班 | `/wp-json/lctp/v1/project` | `/wp-json/lctp/v1/project/stats` |
+| 拉康研讨班 | `/wp-json/lctp/v1/lacanseminar` | `/wp-json/lctp/v1/lacanseminar/stats` |
 | 弗洛伊德全集 | `/wp-json/lctp/v1/freud` | `/wp-json/lctp/v1/freud/stats` |
 
 - 累计、今日、近 7 天与近 30 天调用次数，近 7／30 天均包含今天。
@@ -16,6 +16,8 @@
 - 所选日期内 00—23 时的调用分布图及逐小时明细，区分正常返回、304 和失败。
 
 ## 统计口径
+
+1.3.0 起，拉康改用 `/lacanseminar` 并保留已有的历史汇总。旧的管理员书签 `/wp-json/lctp/v1/project/stats` 仍可访问同一份受限报表。仅在[过渡标记](content-snapshot-protocol.md#项目配置与旧接口迁移)存在、旧地址仍提供文库时，`/project` 的普通请求继续计入拉康统计。`/catalog`、升级提示及其预览均不计入文库请求。
 
 外部客户端通过 HTTP GET 访问上表任一公开版本接口，WordPress 在准备发送响应时为对应文库计一次。接口地址遵循站点固定链接配置，路径大小写和末尾斜杠不影响匹配。`HEAD`、`OPTIONS`、方法覆盖为 GET 的 POST、WordPress 内部子请求和查看统计本身均不计入。计数采用对外响应的 HTTP 状态，包含 200、304 和 4xx／5xx。使用 WordPress 的 `_envelope` 参数时，记录外层响应状态。
 
@@ -31,7 +33,7 @@
 
 每个日期、小时和 HTTP 状态对应一条汇总。每次请求只执行一条原子自增，避免并发覆盖和双重计数。每份报表用一条 SQL 查询读取累计、逐日和逐小时计数，并单列所选日期内只有日记录的旧调用。这样即使同时有新请求，各项合计仍然一致。不保存 IP、User-Agent、用户 ID、设备标识、查询参数或请求正文。统计写入失败不会改变文库接口的响应，存储故障会写入服务端错误日志。
 
-后台页面和两个只读统计接口均要求 `manage_options` 权限。统计接口返回 `Cache-Control: private, no-store`，不向未登录访问者公开数据。其 `enabled_at`、`hourly_enabled_at` 和 `last_called_at` 字段为 UTC，`daily[].date` 及 `hourly[].hour` 为站点日期／小时。可同时传入 `start=YYYY-MM-DD&end=YYYY-MM-DD` 查询日期范围。省略两者默认近 30 天，只提供一个、日期无效、结束晚于今天或超过 366 天均返回 400。`range` 表示所选日期合计，顶部 `summary` 仍为累计／今日／近 7／30 天。
+后台页面和所有只读统计接口均要求 `manage_options` 权限。统计接口返回 `Cache-Control: private, no-store`，不向未登录访问者公开数据。其 `enabled_at`、`hourly_enabled_at` 和 `last_called_at` 字段为 UTC，`daily[].date` 及 `hourly[].hour` 为站点日期／小时。可同时传入 `start=YYYY-MM-DD&end=YYYY-MM-DD` 查询日期范围。省略两者默认近 30 天，只提供一个、日期无效、结束晚于今天或超过 366 天均返回 400。`range` 表示所选日期合计，顶部 `summary` 仍为累计／今日／近 7／30 天。
 
 统计插件通过 WordPress 的响应过滤器计数，不修改公开元数据、ETag 或原有缓存头。可单独移除此 MU 插件以停止统计；已有统计表和汇总数据会保留。
 

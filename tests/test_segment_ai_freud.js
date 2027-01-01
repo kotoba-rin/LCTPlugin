@@ -224,6 +224,49 @@ test("editorial prefaces and bibliographies restore both sides and their own not
   }
 });
 
+test("volume folders resolve both editorial series and the supplement under texts", async () => {
+  const { resolver, files, reads } = fixture();
+  const builder = new InterpretationPromptBuilder();
+  for (const [title, chapter] of [
+    ["Vorwort-der-Herausgeber", "gw-ed-01"],
+    ["Bibliographische-Anmerkung", "gw-bib-01"],
+  ]) {
+    const id = chapter + "-0001";
+    const file = "GW-01-" + title + ".md";
+    const source = root + "/original/" + file;
+    const target = root + "/translation/" + file;
+    const note = root + "/notes/" + chapter + ".md";
+    files.set(source, `<!-- id: ${id} -->\nEin Wunsch.`);
+    files.set(target, `<!-- id: ${id} -->\n愿望。\n[[notes/${chapter}#${id}|阅读笔记]]`);
+    files.set(note, `## ${id}\n附录笔记。`);
+    const context = await resolver.resolve(target, id);
+    assert.equal(context.reference.originalPath, source);
+    assert.equal(context.reference.glossaryPath, root + "/glossary.md");
+    assert.equal(context.linkedNotes[0].path, note);
+    assert.equal((await resolver.resolve(source, id)).reference.translationPath, target);
+    await assert.rejects(resolver.resolve(target.replace("GW-01-", "GW-02-"), id), { code: "InvalidTranslationPath" });
+  }
+  assert.ok(reads.every(path => path.startsWith(root + "/")));
+
+  const target = supplement.replace(/^supplement\//, "texts/");
+  const source = target.replace("/translation/", "/original/");
+  files.set(target, files.get(supplement));
+  const unpaired = await resolver.resolve(target, supplementId);
+  assert.equal(unpaired.availability.originalAvailable, false);
+  assert.match(builder.buildInitial(unpaired).userPrompt, /仅有中文译文/);
+  files.set(source, `<!-- id: ${supplementId} -->\nWunsch.`);
+  const paired = await resolver.resolve(target, supplementId);
+  assert.equal(paired.reference.chapterId, "freud-nb-01");
+  assert.equal(paired.reference.originalPath, source);
+  assert.equal((await resolver.resolve(source, supplementId)).reference.translationPath, target);
+  assert.match(builder.buildInitial(paired).userPrompt, /请据德语原文核对中译/);
+  const store = new InterpretationWorkspaceStore();
+  const history = store.createConversation({ context: unpaired });
+  const saved = store.serialize();
+  delete saved.conversations[0].originalAvailable;
+  assert.equal(new InterpretationWorkspaceStore(saved).get(history.id).originalAvailable, false);
+});
+
 test("AI rejects mixed libraries, mismatched chapters, duplicate IDs and path traversal", async () => {
   const { resolver, reads, files } = fixture();
   for (const [path, id] of [[translation, seminarId], [translation, "freud-11-02-0002"], [original, "freud-01-03-0002"],

@@ -421,7 +421,7 @@ class LacanBilingualReadingView extends FileView {
     };
     let committed = false;
     try {
-      const data = await readBilingualText(this.plugin.app.vault, paths);
+      const data = await readBilingualText(this.plugin.app.vault, paths, this.plugin.projectCollections);
       if (this.closed || token !== this.renderToken) {
         return;
       }
@@ -433,9 +433,9 @@ class LacanBilingualReadingView extends FileView {
         stagingEl.createDiv({ cls: "lacan-bilingual-empty", text: "请从成对的原文或中文译文打开双语阅读。" });
       } else {
         const { originalText, translationText, originals, translations, wholeText } = data;
+        rendered.originalLanguage = data.originalLanguage;
+        rendered.originalLabel = data.originalLabel;
         if (data.isFreud) {
-          rendered.originalLanguage = data.originalLanguage;
-          rendered.originalLabel = data.originalLabel;
           rendered.freudLanes = { original: new Map(), translation: new Map(), ordered: [] };
         }
         if (!wholeText) {

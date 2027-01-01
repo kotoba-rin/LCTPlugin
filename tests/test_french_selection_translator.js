@@ -23,6 +23,14 @@ async function run() {
   assert.strictEqual(calls.length, 1, "same selection and context should reuse the completed translation");
   await translator.translate({ ...selection, context: "une autre phrase" });
   assert.strictEqual(calls.length, 2, "different context must receive a separate analysis");
+  await translator.translate({ ...selection, language: "de" });
+  assert.strictEqual(calls.length, 3, "German and French must not share translations of the same selection");
+  assert.match(calls[2].baseInstructions, /德语/);
+  assert.match(calls[2].baseInstructions, /格/);
+  assert.match(calls[2].baseInstructions, /可分前缀/);
+  assert.doesNotMatch(calls[2].baseInstructions, /法语|拉康/);
+  assert.strictEqual(calls[2].researchEnabled, false);
+  assert.strictEqual(calls[2].allowSkillRead, false);
   assert.throws(() => parseTranslationResult("not json"), /可用结果/);
   assert.throws(() => parseTranslationResult('{"translation":123}'), /没有返回译文/);
   assert.deepStrictEqual(parseTranslationResult('```json\n{"translation":"他们曾是","grammar":[42,"être 的未完成过去时"]}\n```').grammar, ["être 的未完成过去时"]);

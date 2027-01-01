@@ -178,6 +178,50 @@ async function run() {
   assert.ok(calls.slice(0, 2).every((call) => !call.headers), "public dictionary must not receive the API token");
   await assert.rejects(service.addWord("être", "../invalid"), (error) => error.code === "INVALID_WORDBOOK");
   assert.strictEqual(calls.length, 4, "invalid inputs must not make network requests");
+  const germanCalls = [];
+  const german = new FrenchDictionaryService({
+    parseHtml: fixtureDocument, getToken: () => "mock-token",
+    requestUrl: async options => {
+      germanCalls.push(options);
+      if (options.url.startsWith("https://www.")) {
+        return { status: 200, text: `<body><h1 class="explain-Word"><span class="word">Traum</span></h1>
+          <div id="ExpFCchild"><span class="cara">der; -(e)s,Träume</span><br>
+          <span class="exp">梦<img class="dictimgtoword" src="https://www.godic.net/tmp/wordimg/a.png"></span>
+          <span style="display:none"> www.godic.net 版 权 所 有</span></div></body>` };
+      }
+      if (options.method === "POST") return { status: 201, json: { message: "success" } };
+      if (options.url.includes("/category?")) return { status: 200, json: { data: [
+        { id: "7", language: "fr", name: "法语" }, { id: "7", language: "de", name: "德语" },
+      ] } };
+      return { status: 200, json: { word: "Traum", star: 1, category_ids: [7] } };
+    },
+  });
+  const dream = await german.lookup("Traum", { language: "de" });
+  assert.deepStrictEqual(dream.grammar, ["der; -(e)s,Träume"]);
+  assert.strictEqual(dream.source, "德语助手在线词典");
+  assert.strictEqual(dream.sourceUrl, "https://www.godic.net/dicts/de/Traum");
+  assert.strictEqual(dream.glyphs.length, 1);
+  assert.ok(!dream.definitions.join("").includes("godic.net"));
+  assert.strictEqual((await german.lookup("Traum", { language: "fr" })).glyphs.length, 0, "public definition images are restricted to their dictionary host");
+  await german.lookup("Traum", { language: "de" });
+  assert.strictEqual(germanCalls.length, 2, "cache is scoped to language and query");
+  assert.ok(germanCalls.every(call => !call.headers), "neither public site receives a token");
+  assert.deepStrictEqual(await german.listWordbooks("de"), [{ id: "7", name: "德语" }]);
+  await german.addWord("Traum", "7", { language: "de" });
+  assert.ok(await german.isWordInWordbook("Traum", "7", { language: "de" }));
+  assert.strictEqual(germanCalls[2].url, "https://api.frdic.com/api/open/v1/studylist/category?language=de");
+  assert.deepStrictEqual(JSON.parse(germanCalls[3].body), { language: "de", category_id: "7", items: [{ word: "Traum", star: 1 }] });
+  assert.strictEqual(germanCalls[4].url, "https://api.frdic.com/api/open/v1/studylist/word?language=de&word=Traum");
+  assert.ok(germanCalls.slice(2).every(call => call.headers.Authorization === "NIS mock-token"));
+  await assert.rejects(german.addWord("Traum", "7", { language: "en" }));
+  await assert.rejects(german.listWordbooks("de&other=fr"));
+  await assert.rejects(german.lookup("Traum", { language: "__proto__" }));
+  assert.strictEqual(germanCalls.length, 5, "unsupported languages must not cause a fallback write or request");
+  const verb = parseFrenchDictionaryHtml('<li id="cg-org">动词原形：<a href="/dicts/search/träumen">träumen</a></li>', "träumst", fixtureDocument, "de");
+  assert.strictEqual(verb.ambiguous, true);
+  assert.deepStrictEqual(verb.suggestions.map(item => item.headword), ["träumen"]);
+  assert.throws(() => parseFrenchDictionaryHtml("<title>登录_德语助手在线词典</title>", "ist", fixtureDocument, "de"),
+    error => error.code === "ACCESS_RESTRICTED", "login pages must not be reported as missing entries");
   let readOptions;
   const hanging = new FrenchDictionaryService({
     parseHtml: fixtureDocument,
@@ -253,7 +297,7 @@ async function run() {
     assert.strictEqual(await wordbooks.isWordInWordbook("être", "123"), false, "explicit empty API data means no saved word");
   }
   for (const json of [{}, { message: "unexpected error" }, { data: {} }, { data: [null] },
-    { ...wordState, word: "autre" }, { ...wordState, star: undefined },
+    { ...wordState, language: "de" }, { ...wordState, word: "autre" }, { ...wordState, star: undefined },
     { ...wordState, star: "bad" }, { ...wordState, category_ids: undefined },
     { ...wordState, category_ids: [{}] }]) {
     stateResponse = { status: 200, json };

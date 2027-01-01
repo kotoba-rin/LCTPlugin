@@ -1,4 +1,5 @@
-const { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require("./validation");
+const { localFreudManifest, legacyFreudPath } = require("./freud");
+const { DEFAULT_PROJECT_ENDPOINT, isProjectId, DEFAULT_FREUD_ENDPOINT, sha256, decodeText, encodeJson, parseJson, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath } = require("./validation");
 const { checkCancelled, fetchBytes, verifyFile, downloadArchive } = require("./downloads");
 const { readBytes, digest, readHash, localChangesError, assertUnchanged, compareAndWrite, removeIfPresent, readState, rollbackTransaction, cleanupTransaction, recoverTransaction, prepareTransaction, writeProgress } = require("./transactions");
 const { buildCatalog, catalogCache, readCatalogCache, lessonFromCatalog, createAssetIndex, referencedAssets } = require("./catalog");
@@ -20,10 +21,12 @@ const indexRelease = (manifest) => ({
 });
 
 class ProjectSyncEngine {
-  constructor({ storage, transport, collection = "lacan", onProgress,
-    endpointUrl = collection === "freud" ? DEFAULT_FREUD_ENDPOINT : DEFAULT_PROJECT_ENDPOINT,
-    stateDir = collection === "freud" ? STATE_DIR + "/freud" : STATE_DIR } = {}) {
-    if (!["lacan", "freud"].includes(collection)) throw new Error("不支持的文库类型。");
+  constructor({ storage, transport, collection = "lacan", project, onProgress,
+    endpointUrl = project?.url || (collection === "freud" ? DEFAULT_FREUD_ENDPOINT : DEFAULT_PROJECT_ENDPOINT),
+    stateDir = collection === "freud" ? STATE_DIR + "/freud" : collection === "lacan" ? STATE_DIR : STATE_DIR + "/projects/" + collection } = {}) {
+    if (!isProjectId(collection) || (project && project.id !== collection)
+        || (!["lacan", "freud"].includes(collection) && project?.format !== "paired")) throw new Error("不支持的文库类型。");
+    this.project = project;
     this.collection = collection;
     if (!storage?.read || !storage?.write || !storage?.remove || typeof transport !== "function") throw new Error("文库同步缺少存储或网络适配器。");
     if (typeof stateDir !== "string" || !stateDir || stateDir.startsWith("/") || stateDir.includes("\\") || stateDir.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("无效的同步状态目录。");
@@ -50,7 +53,7 @@ class ProjectSyncEngine {
   async cleanupLegacyBaseCache() {
     return this.withSyncLock(async () => {
       await this.recover();
-      return this.collection === "freud" ? 0 : (await this.storage.removeLegacyBaseCache?.()) ?? 0;
+      return this.collection !== "lacan" ? 0 : (await this.storage.removeLegacyBaseCache?.()) ?? 0;
     });
   }
 
@@ -66,7 +69,7 @@ class ProjectSyncEngine {
   async getCatalog({ signal } = {}) {
     return this.withSyncLock(async () => {
       const { latest, manifest } = await this.loadRelease(signal);
-      const catalog = buildCatalog(manifest, latest);
+      const catalog = buildCatalog(manifest, latest, this.project);
       await this.storeCatalog({ manifest, latest }, signal);
       return catalog;
     });
@@ -74,7 +77,7 @@ class ProjectSyncEngine {
 
   async readCachedCatalog() {
     const bytes = await readBytes(this.storage, `${this.stateDir}/catalog.json`);
-    return bytes === null ? null : readCatalogCache(parseJson(bytes, "本地文库目录"), this.endpointUrl, this.collection);
+    return bytes === null ? null : readCatalogCache(parseJson(bytes, "本地文库目录"), this.endpointUrl, this.collection, this.project);
   }
 
   async syncFiles(paths, { signal } = {}) {
@@ -92,7 +95,7 @@ class ProjectSyncEngine {
     if (!isKnowledgePath(path)) throw new Error("请选择知识库中的知识卡。");
     return this.withSyncLock(async () => {
       const release = await this.loadRelease(signal);
-      const catalog = buildCatalog(release.manifest, release.latest);
+      const catalog = buildCatalog(release.manifest, release.latest, this.project);
       const entry = catalog.knowledgeEntries.find((item) => item.path === path);
       if (!entry) {
         await this.storeCatalog(release, signal);
@@ -107,7 +110,7 @@ class ProjectSyncEngine {
   async syncAllKnowledgeEntries({ signal, getOrderedPaths, onEntry } = {}) {
     return this.withSyncLock(async () => {
       const release = await this.loadRelease(signal);
-      const catalog = buildCatalog(release.manifest, release.latest);
+      const catalog = buildCatalog(release.manifest, release.latest, this.project);
       await this.storeCatalog(release, signal);
       const orderedPaths = await getOrderedPaths?.(catalog) || [];
       const order = new Map(orderedPaths.map((path, index) => [path, index]));
@@ -158,14 +161,20 @@ class ProjectSyncEngine {
         const checks = [];
         for (const path of this.validateScope([current.originalPath, current.translationPath].filter(Boolean))) {
           checkCancelled(signal);
-          checks.push(await this.inspectLocalFile(path, state.files[path]));
+          const local = await this.inspectLocalFile(path, state.files[path]);
+          checks.push(local);
+          const previous = this.project?.format === "gw" && legacyFreudPath(path);
+          if (previous && local.beforeHash === null) {
+            const old = await this.inspectLocalFile(previous, state.files[previous]);
+            if (old.kind) checks.push(old);
+          }
         }
         checkCancelled(signal);
         const modified = checks.filter((file) => file.kind);
         if (modified.length) return this.skippedResult(checks, state, currentCatalog, undefined, modified);
       }
       const release = await this.loadRelease(signal);
-      const catalog = buildCatalog(release.manifest, release.latest);
+      const catalog = buildCatalog(release.manifest, release.latest, this.project);
       const lesson = lessonFromCatalog(catalog, key);
       if (!lesson) throw new Error("这篇文本不在已发布的文库目录中，请先刷新目录。");
       const paths = [lesson.originalPath, lesson.translationPath].filter(Boolean);
@@ -191,7 +200,7 @@ class ProjectSyncEngine {
     return this.withSyncLock(async () => {
       await this.recover();
       const release = await this.loadRelease(signal);
-      const seminar = buildCatalog(release.manifest, release.latest).seminars.find((entry) => entry.slug === slug);
+      const seminar = buildCatalog(release.manifest, release.latest, this.project).seminars.find((entry) => entry.slug === slug);
       if (!seminar?.glossaryPath) throw new Error("本卷尚未发布术语表，已停止初始化。");
       return this.runScopedSync([seminar.glossaryPath], signal, { release });
     });
@@ -220,7 +229,13 @@ class ProjectSyncEngine {
     const manifestBytes = await fetchBytes(this.transport, latest.manifest_url, { signal, maxBytes: 16 * 1024 * 1024 });
     if (sha256(manifestBytes) !== latest.manifest_sha256) throw new Error("文库文件清单校验失败。");
     const manifest = validateManifest(parseJson(manifestBytes, "文库文件清单"), latest, this.endpointUrl, this.collection);
-    return { latest, manifest };
+    if (this.project?.format === "paired") {
+      const volumes = new Set(this.project.volumes.map(volume => volume.slug));
+      if (manifest.files.some(file => file.path.startsWith("texts/") && !volumes.has(file.path.split("/")[1]))) {
+        throw new Error("发布清单含有不属于本项目的分卷。");
+      }
+    }
+    return { latest, manifest: this.project?.format === "gw" ? localFreudManifest(manifest) : manifest };
   }
 
   async inspectLocalFile(path, baseline) {
@@ -282,7 +297,7 @@ class ProjectSyncEngine {
       }
       missing.push(plan);
     }
-    const archiveEligible = allowArchive && !state.version && latest.archive_url && needed.length === manifest.files.length
+    const archiveEligible = allowArchive && !manifest.files.some(file => file.publishedPath) && !state.version && latest.archive_url && needed.length === manifest.files.length
       && needed.every((plan) => plan.action === "add") && missing.length === needed.length;
     let contents = null;
     if (archiveEligible) {
@@ -500,6 +515,15 @@ class ProjectSyncEngine {
       return this.planFiles({ files }, { files: baselines }, signal);
     };
     const plans = await planScope(selected);
+    if (this.project?.format === "gw") {
+      for (const plan of plans) {
+        const previous = legacyFreudPath(plan.path);
+        if (!previous || plan.beforeHash !== null) continue;
+        const old = await this.inspectLocalFile(previous, state.files[previous]);
+        if (!old.kind && old.beforeHash && !old.baseline && old.beforeHash !== plan.file?.sha256) old.kind = "existing_local_file";
+        if (old.kind) return this.skippedResult([...plans, old], state, latest, undefined, [old]);
+      }
+    }
     if (strict && plans.some((plan) => plan.action === "skip")) return this.skippedResult(plans, state, latest);
     const downloads = await this.downloadFiles(plans, latest, manifest, state, signal, { allowArchive: false });
     const assets = new Set();

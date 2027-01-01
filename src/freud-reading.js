@@ -91,12 +91,18 @@ function indexSeminarReferences(backlinks) {
 
 function renderSeminarReferences(host, block, links, catalog) {
   if (!links?.size || !block.ids?.some(id => links.has(id))) return;
-  if (block.markdown.includes("vault=" + FREUD_VAULT)
-      || host.querySelector?.('[data-lct-freud-ref="' + block.primaryId + '"]')) return;
+  if (host.querySelector?.('[data-lct-freud-ref="' + block.primaryId + '"]')) return;
   const targets = new Map();
   for (const id of block.ids) {
     for (const ref of links.get(id) || []) targets.set(ref.id, ref.topic);
   }
+  // A native quote can render in a separate Markdown section. Compare its
+  // target against this entire logical block, not the surrounding DOM.
+  const native = /(?:\]\(\s*<?|<|href\s*=\s*["'])(obsidian:\/\/(?:lct-segment|open)\?[^\s"'<>)]+)/g;
+  for (const [, href] of block.markdown.matchAll(native)) {
+    targets.delete(protocolSegmentId(href.replace(/&amp;/g, "&")));
+  }
+  if (!targets.size) return;
   const group = host.createEl("div", { cls: "lct-backlinks" });
   group.dataset.lctFreudRef = block.primaryId;
   for (const [id, topic] of targets) {
@@ -113,15 +119,20 @@ function renderSeminarReferences(host, block, links, catalog) {
 function findFreudWork(items, id, getPath) {
   if (projectVault(id) !== FREUD_VAULT) return null;
   const [kind, volume, work] = id.split("-");
-  const prefix = kind === "gw"
-    ? "appendices/" + (volume === "bib" ? "bibliography/" : "") + "translation/GW-" + work + "-"
-    : (volume === "nb" ? "supplement/19" : "texts/" + volume) + "_GW-";
-  const candidates = items.filter((item) => {
+  const slug = (volume === "nb" ? "19" : kind === "gw" ? work : volume) + "_GW-";
+  const file = kind === "gw"
+    ? "GW-" + work + (volume === "bib" ? "-Bibliographische-Anmerkung.md" : "-Vorwort-der-Herausgeber.md")
+    : work + "-";
+  const candidates = items.filter(item => {
     const path = getPath(item);
-    return path?.startsWith(prefix) && (kind === "gw" || path.includes("/translation/" + work + "-"))
-      && bilingualPaths(path)?.isFreud;
+    if (!path?.includes("/translation/" + file) || !bilingualPaths(path)?.isFreud) return false;
+    if (path.startsWith("texts/")) return path.startsWith("texts/" + slug);
+    if (kind === "gw") return path.startsWith(volume === "bib" ? "appendices/bibliography/" : "appendices/translation/");
+    return volume === "nb" && path.startsWith("supplement/" + slug);
   });
-  return candidates.length === 1 ? candidates[0] : null;
+  const local = candidates.filter(item => getPath(item).startsWith("texts/"));
+  const matches = local.length ? local : candidates;
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function findFreudLesson(catalog, id) {

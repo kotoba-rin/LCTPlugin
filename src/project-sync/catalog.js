@@ -1,7 +1,7 @@
 const nodePath = require("path");
-const { validateContentPath, validateVersion, HASH_RE, isKnowledgePath, validateKnowledgeEntries } = require("./validation");
+const { OLD_ROUTE, DEFAULT_PROJECT_ENDPOINT, validateContentPath, validateVersion, HASH_RE, isKnowledgePath, validateKnowledgeEntries } = require("./validation");
 
-const { buildFreudSeminars } = require("./freud");
+const { buildFreudSeminars, localFreudManifest, isSupplement } = require("./freud");
 
 const LESSON_PATH = /^texts\/([^/]+)\/(original|translation)\/((?:Leçon|Lecon|lesson)-(\d+)\.md)$/i;
 const ASSET_EXTENSION = /\.(?:jpe?g|png|gif|svg|webp|avif|bmp|tiff?|emf|wmf|pdf)$/i;
@@ -41,11 +41,45 @@ const buildLacanSeminars = (paths) => {
   return values;
 };
 
-const buildCatalog = (manifest, latest) => {
+// Published hashes and paths remain authoritative. Configuration can name,
+// group and link a pair, but cannot select a file outside the release.
+function configureVolumes(values, paths, project) {
+  if (!project) return values;
+  const bySlug = new Map(values.map(volume => [volume.slug, volume]));
+  for (const metadata of project.volumes) {
+    const { slug, title, order, texts } = metadata;
+    let volume = bySlug.get(slug);
+    if (!volume) {
+      const glossary = 'texts/' + slug + '/glossary.md';
+      volume = { slug, title, order, code: slug, glossaryPath: paths.has(glossary) ? glossary : null, lessons: [] };
+      bySlug.set(slug, volume);
+    }
+    volume.title = title;
+    const rows = new Map(volume.lessons.map(row => [row.translationPath, row]));
+    for (const [n, text] of texts.entries()) {
+      const originalPath = 'texts/' + slug + '/original/' + text.file;
+      const translationPath = 'texts/' + slug + '/translation/' + text.file;
+      let lesson = rows.get(translationPath);
+      if (!lesson) {
+        if (!paths.has(originalPath) || !paths.has(translationPath)) continue;
+        lesson = { key: originalPath, originalPath, translationPath, seminarSlug: slug, seminarCode: volume.code,
+          lessonNumber: n + 1, lessonPadded: String(n + 1).padStart(2, "0") };
+        volume.lessons.push(lesson);
+      }
+      lesson.title = text.title;
+      lesson.group = text.group;
+    }
+  }
+  return [...bySlug.values()].filter(v => v.lessons.length);
+}
+
+const buildCatalog = (manifest, latest, project) => {
   const sourceRevision = latest.source_revision ?? null;
   if (sourceRevision !== null && (typeof sourceRevision !== "string" || sourceRevision.length > 128)) throw new Error("文库来源版本记录无效。");
   const paths = new Set(manifest.files.map((file) => validateContentPath(file.path, manifest.collection)));
-  const values = manifest.collection === "freud" ? buildFreudSeminars(paths, manifest.freud_titles) : buildLacanSeminars(paths);
+  const inferred = manifest.collection === "freud" ? buildFreudSeminars(paths, manifest.freud_titles)
+    : project?.format === "paired" ? [] : buildLacanSeminars(paths);
+  const values = configureVolumes(inferred, paths, project);
   const files = manifest.files.map(({ path, size, sha256 }) => ({ path,
     ...(size === undefined ? {} : { size }), ...(sha256 === undefined ? {} : { sha256 }) }));
   const metadata = validateKnowledgeEntries(manifest.knowledge_entries, files);
@@ -59,13 +93,16 @@ const buildCatalog = (manifest, latest) => {
 };
 
 const catalogCache = (manifest, latest, endpointUrl) => ({ schema_version: 2, endpoint_url: endpointUrl,
-  ...(manifest.collection === "freud" ? { collection: "freud", freud_titles: manifest.freud_titles } : {}),
+  ...(manifest.collection ? { collection: manifest.collection } : {}),
+  ...(manifest.collection === "freud" ? { freud_titles: manifest.freud_titles } : {}),
   version: latest.version, source_revision: latest.source_revision || null,
   files: manifest.files.map(({ path, size, sha256 }) => ({ path, size, sha256 })),
   ...(manifest.knowledge_entries === undefined ? {} : { knowledge_entries: manifest.knowledge_entries }) });
 
-const readCatalogCache = (value, endpointUrl, collection = "lacan") => {
-  if (![1, 2].includes(value?.schema_version) || value.endpoint_url !== endpointUrl || (value.collection ?? "lacan") !== collection) return null;
+const readCatalogCache = (value, endpointUrl, collection = "lacan", project) => {
+  const migrated = collection === "lacan" && endpointUrl === DEFAULT_PROJECT_ENDPOINT && OLD_ROUTE.test(value?.endpoint_url);
+  if (![1, 2].includes(value?.schema_version) || (!migrated && value.endpoint_url !== endpointUrl)
+      || (value.collection ?? "lacan") !== collection) return null;
   if (!Array.isArray(value.files) || value.files.length < 1 || value.files.length > 25000
     || (value.source_revision !== null && (typeof value.source_revision !== "string" || value.source_revision.length > 128))) {
     throw new Error("本地文库目录缓存损坏，请刷新文库目录。");
@@ -73,13 +110,13 @@ const readCatalogCache = (value, endpointUrl, collection = "lacan") => {
   if (value.schema_version === 2 && value.files.some((file) => !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 64 * 1024 * 1024 || !HASH_RE.test(file.sha256 || ""))) {
     throw new Error("本地文库目录校验信息损坏，请刷新文库目录。");
   }
-  return buildCatalog(value, value);
+  return buildCatalog(project?.format === "gw" ? localFreudManifest(value) : value, value, project);
 };
 
 const lessonFromCatalog = (catalog, key) => {
   validateContentPath(key, catalog.collection);
   // A click from an older, translation-only cache may fetch a paired release.
-  const legacyKey = catalog.collection === "freud" && key.startsWith("supplement/");
+  const legacyKey = catalog.collection === "freud" && isSupplement(key);
   return catalog.seminars.flatMap((seminar) => seminar.lessons)
     .find((lesson) => lesson.key === key || (legacyKey && lesson.translationPath === key)) || null;
 };

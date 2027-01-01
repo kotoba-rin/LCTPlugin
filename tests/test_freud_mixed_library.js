@@ -109,6 +109,21 @@ async function readingEdition() {
   text += "\n\n> 参读弗洛伊德　[《释梦》](" + segmentUri(gw) + ")";
   await events.preview(native, context);
   assert.equal(native.children.length, 0, "a native reference takes precedence");
+  const extra = "freud-01-02-0002";
+  plugin.libraryConfig = { index: true, segments: [
+    { source: seminar, target: extra, label: "夏尔科" },
+    { source: first, target: extra, label: "夏尔科" },
+  ] };
+  await plugin.reloadLacanBacklinks();
+  await events.preview(native, context);
+  await events.preview(native, context);
+  assert.equal(native.children.length, 1);
+  assert.equal(native.children[0].children.length, 1, "merged IDs sharing a target add just one link beside the native quote");
+  assert.equal(native.children[0].children[0].children[1].attr.href, segmentUri(extra));
+  text += "\n> [夏尔科](obsidian://open?vault=" + FREUD_VAULT + "&file=old.md%23%5E" + extra + ")";
+  const both = node();
+  await events.preview(both, context);
+  assert.equal(both.children.length, 0, "legacy and current native links suppress their own targets only");
   const fr = node();
   await events.preview(fr, { ...context, sourcePath: lesson.replace("/translation/", "/original/") });
   assert.equal(fr.children.length, 0);

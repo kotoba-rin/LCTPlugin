@@ -1,6 +1,6 @@
 const { Modal, Notice, Setting } = require("obsidian");
 
-const EUDIC_AUTHORIZATION_URL = "https://my.frdic.com/OpenAPI/Authorization";
+const EUDIC_AUTHORIZATION_URL = "https://my.eudic.net/OpenAPI/Authorization";
 const DEFAULT_SECRET_NAME = "lacan-eudic-api-token";
 
 function openEudicTokenModal(plugin, onSaved = () => {}) {
@@ -11,21 +11,21 @@ function openEudicTokenModal(plugin, onSaved = () => {}) {
   modal.onOpen = () => {
     modal.setTitle("欧路 API 授权码");
     const container = modal.contentEl;
-    container.createEl("p", { text: "请先在法语助手授权页面获取个人授权码，再粘贴到下方。" });
+    container.createEl("p", { text: "已有法语助手的欧路授权码可继续使用。首次设置请打开下方欧路授权页面，登录后复制个人授权码。" });
     container.createEl("a", {
       text: EUDIC_AUTHORIZATION_URL,
       attr: { href: EUDIC_AUTHORIZATION_URL, target: "_blank", rel: "noopener noreferrer" },
     });
     new Setting(container)
       .setName("授权码")
-      .setDesc("粘贴从法语助手获取的完整授权码。保存后存入 Obsidian 密钥存储。")
+      .setDesc("法语和德语共用同一授权码。保存后存入 Obsidian 密钥存储。")
       .addText((text) => {
         tokenInput = text;
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "off";
         text.inputEl.spellcheck = false;
         text.setPlaceholder("");
-        text.inputEl.setAttribute("aria-label", "法语助手 API 授权码");
+        text.inputEl.setAttribute("aria-label", "欧路 API 授权码");
       });
     new Setting(container)
       .addButton((button) => button.setButtonText("取消").onClick(() => modal.close()))

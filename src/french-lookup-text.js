@@ -43,7 +43,7 @@ function clipContext(value) {
   return clipped.trimEnd();
 }
 
-function buildFrenchLookup(text, context = "") {
+function buildFrenchLookup(text, context = "", language = "fr") {
   const cleaned = cleanText(text);
   if (!cleaned || isMetadata(cleaned)) {
     return null;
@@ -56,9 +56,10 @@ function buildFrenchLookup(text, context = "") {
     return null;
   }
   const isPhrase = !SINGLE_WORD_RE.test(selection);
-  const elided = !isPhrase && selection.match(ELISION_RE);
+  const elided = language === "fr" && !isPhrase && selection.match(ELISION_RE);
   const query = elided ? elided[2] : selection;
   return {
+    language,
     selection,
     query,
     candidates: [...new Set([query, selection])],

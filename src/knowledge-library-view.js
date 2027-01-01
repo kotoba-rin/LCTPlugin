@@ -54,8 +54,8 @@ function createKnowledgeBasesViewClass(BasesView) {
       clearTimeout(this.searchRenderTimer);
       this.containerEl.empty();
       const collection = this.plugin.projectCollection || "lacan";
-      const key = COLLECTIONS[collection].filters;
-      this.volumeLabel = collection === "freud" ? "关联卷次" : "关联研讨班";
+      const key = (this.plugin.projectCollections || COLLECTIONS)[collection].filters;
+      this.volumeLabel = collection === "lacan" ? "关联研讨班" : "关联卷次";
       if (this.filterKey !== key) {
         this.filterKey = key;
         const saved = this.plugin.settings?.[key];

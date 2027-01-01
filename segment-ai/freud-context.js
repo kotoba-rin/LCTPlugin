@@ -2,34 +2,41 @@ const { bilingualPaths } = require("../src/bilingual-text");
 const { freudParser, freudLanguages, FREUD_ID } = require("../src/freud-parser");
 const { SegmentContextError } = require("./segment-parser");
 
+// Older vaults keep the supplement and the two editorial series outside texts/.
+const isFreudSupplementPath = path => /^(?:supplement\/|texts\/19_GW-)/.test(path);
+
 // Resolve both sides from the vault path, never from editable source-original
-// comments. The two editorial series store the original beside translation/.
+// comments. An editorial filename must agree with its enclosing volume.
 function freudDocument(sourcePath, requestedId) {
   const paths = bilingualPaths(sourcePath);
   if (!paths?.isFreud) return null;
-  const work = /^(texts|supplement)\/(\d{2})_GW-[^/]+\/translation\/(\d{2})-[^/]+\.md$/.exec(paths.translationPath);
-  const appendix = /^appendices\/(bibliography\/)?translation\/GW-(\d{2})-(Vorwort-der-Herausgeber|Bibliographische-Anmerkung)\.md$/.exec(paths.translationPath);
-  if ((!work && !appendix) || (appendix && Boolean(appendix[1]) !== (appendix[3] === "Bibliographische-Anmerkung"))) {
+  const [rootPath, filename] = paths.translationPath.split("/translation/");
+  const volumeDir = /^(?:texts|supplement)\/(\d{2})_GW-[^/]+$/.exec(rootPath);
+  const work = volumeDir && /^(\d{2})-[^/]+\.md$/.exec(filename);
+  const appendix = /^GW-(\d{2})-(Vorwort-der-Herausgeber|Bibliographische-Anmerkung)\.md$/.exec(filename);
+  const bibliography = appendix?.[2] === "Bibliographische-Anmerkung";
+  const legacyRoot = bibliography ? "appendices/bibliography" : "appendices";
+  const supplement = isFreudSupplementPath(paths.translationPath);
+  const validAppendix = appendix && (rootPath === legacyRoot || (!supplement && appendix[1] === volumeDir?.[1]));
+  if (!work && !validAppendix) {
     throw new SegmentContextError("InvalidTranslationPath", `无法识别《弗洛伊德全集》篇目：${sourcePath}`);
   }
-  const volume = (work || appendix)[2];
-  const supplement = work?.[1] === "supplement";
+  const volume = volumeDir?.[1] || appendix[1];
   const chapterId = work
-    ? `freud-${supplement ? "nb" : volume}-${work[3]}`
-    : `gw-${appendix[1] ? "bib" : "ed"}-${volume}`;
+    ? `freud-${supplement ? "nb" : volume}-${work[1]}`
+    : `gw-${bibliography ? "bib" : "ed"}-${volume}`;
   const id = freudParser.normalizeId(requestedId);
   if (!FREUD_ID.test(id) || !id.startsWith(chapterId + "-")) {
     throw new SegmentContextError("SegmentLessonMismatch", `分段 ID ${id} 与篇目 ${chapterId} 不一致。`);
   }
-  const rootPath = paths.translationPath.split("/translation/")[0];
   return {
     ...paths, rootPath, volume, chapterId, supplement, appendix: Boolean(appendix),
-    glossaryPath: work ? rootPath + "/glossary.md" : null,
+    glossaryPath: volumeDir ? rootPath + "/glossary.md" : null,
   };
 }
 
 async function findVolumeGlossary(document, listMarkdownPaths) {
-  if (!document.appendix) return document.glossaryPath;
+  if (document.glossaryPath) return document.glossaryPath;
   const prefix = `texts/${document.volume}_GW-`;
   const candidates = (await listMarkdownPaths(prefix)).filter((path) => (
     path.startsWith(prefix) && /^texts\/\d{2}_GW-[^/]+\/glossary\.md$/.test(path)
@@ -94,4 +101,4 @@ function freudReference(document, originalText, translationText, blocks) {
   };
 }
 
-module.exports = { freudDocument, findVolumeGlossary, freudBlocks, freudReference, freudNoteIndex };
+module.exports = { freudDocument, isFreudSupplementPath, findVolumeGlossary, freudBlocks, freudReference, freudNoteIndex };

@@ -1,6 +1,6 @@
 # 知识库服务端索引部署与检索验收
 
-2026-11-10 已部署新版索引，并在本机 Obsidian Base 完成检索验收。公开入口：[文库版本接口](https://kotoba-rin.com/wp-json/lctp/v1/project)。
+2026-11-10 已部署新版索引，并在本机 Obsidian Base 完成检索验收。目前可从[拉康研讨班版本接口](https://kotoba-rin.com/wp-json/lctp/v1/lacanseminar)获取清单地址。
 
 ## 发布结果
 

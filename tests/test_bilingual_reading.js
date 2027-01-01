@@ -264,6 +264,24 @@ const run = async () => {
   ], "attach Freud references to the Chinese lane only and include merged IDs");
   assert.strictEqual(restoredRoot.scrollTop, 144, "restoration must wait until the scrollable lesson body exists");
   await restoredView.onClose();
+  const { renderSeminarReferences, segmentUri } = require("../src/freud-reading");
+  const native = "freud-02-01-0295", extra = "freud-01-02-0002";
+  const links = new Map([
+    ["s7-01-0002", [{ id: native }, { id: extra }]],
+    ["s7-01-0003", [{ id: extra }]],
+  ]);
+  files.get(translationPath).content = translationText.replace("合并译文。",
+    '合并译文。\n\n> [释梦](' + segmentUri(native) + ')');
+  plugin.renderFreudReferences = (lane, block) => renderSeminarReferences(lane, block, links);
+  const withReferences = new LacanBilingualReadingView({ contentEl: new MockElement() }, plugin);
+  await withReferences.setState({ sourcePath: translationPath });
+  const lanes = withReferences.contentEl.querySelector(".lacan-bilingual-pairs").children[1].children;
+  const renderedLinks = lanes.flatMap(lane => lane.querySelector(".lct-backlinks")?.children || []);
+  assert.deepStrictEqual(renderedLinks.map(row => row.children[1].attributes.href), [segmentUri(extra)],
+    "a native reference must not hide a different configured target in bilingual reading");
+  await withReferences.onClose();
+  files.get(translationPath).content = translationText;
+  delete plugin.renderFreudReferences;
   const hiddenRoot = new MockElement();
   const backgroundView = new LacanBilingualReadingView({ contentEl: hiddenRoot }, plugin);
   let visible = false;
@@ -532,6 +550,16 @@ const run = async () => {
     ["# Lettre\n\nCher ami.", "# 信\n\n亲爱的朋友。"]);
   assert.equal(whole[0].dataset.segmentId, undefined);
   assert.deepStrictEqual(edits, [], "do not invent editable segment IDs for whole documents");
+  const chapterPath = "texts/german-book/original/Erster-Teil.md";
+  const chinesePath = chapterPath.replace("/original/", "/translation/");
+  files.set(chapterPath, { path: chapterPath, extension: "md", content: "<!-- source-language: de -->\nDer Traum." });
+  files.set(chinesePath, { path: chinesePath, extension: "md", content: "梦。" });
+  plugin.projectCollections = { example: { language: "de", volumes: [{ slug: "german-book" }] } };
+  await articleView.setState({ sourcePath: chinesePath });
+  assert.strictEqual(articleView.originalLabel, "德语原文");
+  const germanPair = articleView.contentEl.querySelector(".lacan-bilingual-pairs").children[0];
+  assert.deepStrictEqual(germanPair.children.map(lane => lane.attributes.lang), ["de", "zh"]);
+  delete plugin.projectCollections;
   await articleView.onClose();
   delete plugin.bindTranslationBlockEditing;
   plugin.settings.segmentAiEnabled = false;

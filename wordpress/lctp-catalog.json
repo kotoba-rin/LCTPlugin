@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "projects": [
+    {
+      "id": "lacan",
+      "label": "拉康研讨班",
+      "endpoint": "https://kotoba-rin.com/wp-json/lctp/v1/lacanseminar",
+      "format": "seminar",
+      "language": "fr",
+      "volumes": [
+        {
+          "slug": "s1-les-ecrits-techniques-de-freud",
+          "title": "Les écrits techniques de Freud"
+        },
+        {
+          "slug": "s2-le-moi-dans-la-theorie-et-dans-la-technique-psychanalytique",
+          "title": "Le moi dans la théorie et dans la technique psychanalytique"
+        },
+        {
+          "slug": "s3-les-psychoses",
+          "title": "Les psychoses"
+        },
+        {
+          "slug": "s4-la-relation-d-objet",
+          "title": "La relation d'objet"
+        },
+        {
+          "slug": "s5-les-formations-de-l-inconscient",
+          "title": "Les formations de l'inconscient"
+        },
+        {
+          "slug": "s6-le-desir-et-son-interpretation",
+          "title": "Le désir et son interprétation"
+        },
+        {
+          "slug": "s7-l-ethique-de-la-psychanalyse",
+          "title": "L'éthique de la psychanalyse"
+        },
+        {
+          "slug": "s8-le-transfert",
+          "title": "Le transfert"
+        },
+        {
+          "slug": "s9-l-identification",
+          "title": "L'identification"
+        },
+        {
+          "slug": "s10-l-angoisse",
+          "title": "L'angoisse"
+        },
+        {
+          "slug": "s11-les-quatre-concepts-fondamentaux-de-la-psychanalyse",
+          "title": "Les quatre concepts fondamentaux de la psychanalyse"
+        },
+        {
+          "slug": "s12-problemes-cruciaux-pour-la-psychanalyse",
+          "title": "Problèmes cruciaux pour la psychanalyse"
+        },
+        {
+          "slug": "s13-l-objet-de-la-psychanalyse",
+          "title": "L'objet de la psychanalyse"
+        },
+        {
+          "slug": "s14-la-logique-du-fantasme",
+          "title": "La logique du fantasme"
+        },
+        {
+          "slug": "s15-l-acte-psychanalytique",
+          "title": "L'acte psychanalytique"
+        },
+        {
+          "slug": "s16-d-un-autre-a-l-autre",
+          "title": "D'un Autre à l'autre"
+        },
+        {
+          "slug": "s17-l-envers-de-la-psychanalyse",
+          "title": "L'envers de la psychanalyse"
+        },
+        {
+          "slug": "s18-d-un-discours-qui-ne-serait-pas-du-semblant",
+          "title": "D'un discours qui ne serait pas du semblant"
+        },
+        {
+          "slug": "s19-ou-pire",
+          "title": "... ou pire"
+        },
+        {
+          "slug": "s19b-le-savoir-du-psychanalyste",
+          "title": "Le savoir du psychanalyste"
+        },
+        {
+          "slug": "s20-encore",
+          "title": "Encore"
+        },
+        {
+          "slug": "s21-les-non-dupes-errent",
+          "title": "Les non-dupes errent"
+        },
+        {
+          "slug": "s22-r-s-i",
+          "title": "R.S.I."
+        },
+        {
+          "slug": "s23-le-sinthome",
+          "title": "圣状（Le sinthome）"
+        },
+        {
+          "slug": "s24-l-insu-que-sait-de-l-une-bevue-s-aile-a-mourre",
+          "title": "无意识的失败即是爱（L'insu que sait de l'une-bévue s'aile à mourre）"
+        },
+        {
+          "slug": "s25-le-moment-de-conclure",
+          "title": "Le moment de conclure"
+        },
+        {
+          "slug": "s26-la-topologie-et-le-temps",
+          "title": "La topologie et le temps"
+        },
+        {
+          "slug": "s27-dissolution",
+          "title": "Dissolution"
+        }
+      ]
+    },
+    {
+      "id": "freud",
+      "label": "弗洛伊德全集",
+      "endpoint": "https://kotoba-rin.com/wp-json/lctp/v1/freud",
+      "format": "gw",
+      "language": "de",
+      "volumes": [
+        {
+          "slug": "01_GW-I_1892-1899",
+          "title": "GW I · 1892-1899"
+        },
+        {
+          "slug": "02_GW-II-III_1900-1901",
+          "title": "GW II-III · 1900-1901"
+        },
+        {
+          "slug": "04_GW-IV_1904",
+          "title": "GW IV · 1904"
+        },
+        {
+          "slug": "05_GW-V_1904-1905",
+          "title": "GW V · 1904-1905"
+        },
+        {
+          "slug": "06_GW-VI_1905",
+          "title": "GW VI · 1905"
+        },
+        {
+          "slug": "07_GW-VII_1906-1909",
+          "title": "GW VII · 1906-1909"
+        },
+        {
+          "slug": "08_GW-VIII_1909-1913",
+          "title": "GW VIII · 1909-1913"
+        },
+        {
+          "slug": "09_GW-IX_1912",
+          "title": "GW IX · 1912"
+        },
+        {
+          "slug": "10_GW-X_1913-1917",
+          "title": "GW X · 1913-1917"
+        },
+        {
+          "slug": "11_GW-XI_1916-1917",
+          "title": "GW XI · 1916-1917"
+        },
+        {
+          "slug": "12_GW-XII_1917-1920",
+          "title": "GW XII · 1917-1920"
+        },
+        {
+          "slug": "13_GW-XIII_1920-1924",
+          "title": "GW XIII · 1920-1924"
+        },
+        {
+          "slug": "14_GW-XIV_1925-1931",
+          "title": "GW XIV · 1925-1931"
+        },
+        {
+          "slug": "15_GW-XV_1932",
+          "title": "GW XV · 1932"
+        },
+        {
+          "slug": "16_GW-XVI_1932-1939",
+          "title": "GW XVI · 1932-1939"
+        },
+        {
+          "slug": "17_GW-XVII_1892-1939",
+          "title": "GW XVII · 1892-1939"
+        },
+        {
+          "slug": "19_GW-Nachtragsband_1885-1938",
+          "title": "GW 补遗卷 · 1885-1938"
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "type": "index",
+      "project": "freud",
+      "path": "references/lacan.json"
+    },
+    {
+      "type": "text",
+      "source": "texts/s14-la-logique-du-fantasme/translation/Leçon-15.md",
+      "target": "texts/01_GW-I_1892-1899/translation/02-Charcot-1893.md",
+      "label": "夏尔科对理论和事实的回答"
+    }
+  ]
+}

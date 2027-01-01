@@ -1,46 +1,53 @@
-const { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT } = require("./project-sync/validation");
+const { COLLECTIONS } = require("./library-config");
 const { FREUD_ID, findFreudLesson } = require("./freud-reading");
 
-const COLLECTIONS = {
-  lacan: { label: "拉康研讨班", endpoint: "projectEndpointUrl", url: DEFAULT_PROJECT_ENDPOINT,
-    filters: "projectKnowledgeFilters", report: "projectSyncLastResult" },
-  freud: { label: "弗洛伊德全集", endpoint: "freudEndpointUrl", url: DEFAULT_FREUD_ENDPOINT,
-    filters: "freudKnowledgeFilters", report: "freudSyncLastResult" },
-};
-
-// Keep Obsidian's own view selector available for switching to 知识库.
-// Embedded Bases and older versions without a toolbar use an inline tab row.
-function renderCollectionTabs(view) {
-  const { containerEl: parent, plugin } = view;
-  view.collectionTabs?.remove?.();
-  const header = view.catalogContainer?.querySelector?.(":scope > .bases-header .bases-toolbar");
-  const list = parent.createDiv("lct-library-tabs");
-  view.collectionTabs = list;
-  if (header && header.clientWidth >= 360) header.prepend(list);
+// Settings pages and both Bases views share selection, focus and keyboard rules.
+function renderTabs(parent, { label, tabs, active, select, disabled, settings = false }) {
+  const list = parent.createDiv(settings ? "lacan-settings-tabs" : "lct-library-tabs");
   list.setAttribute("role", "tablist");
-  list.setAttribute("aria-label", "选择文库");
-  const tabs = [];
-  for (const [id, { label }] of Object.entries(COLLECTIONS)) {
-    const selected = (plugin.projectCollection || "lacan") === id;
-    const button = list.createEl("button", { text: label, cls: "lct-library-tab" });
+  list.setAttribute("aria-label", label);
+  const buttons = [];
+  for (const [index, tab] of tabs.entries()) {
+    const selected = active === tab.id;
+    const button = list.createEl("button", {
+      text: tab.label,
+      cls: settings ? "lacan-settings-tab" + (selected ? " is-active" : "") : "lct-library-tab",
+    });
     button.type = "button";
     button.setAttribute("role", "tab");
     button.setAttribute("aria-selected", String(selected));
     button.tabIndex = selected ? 0 : -1;
-    button.disabled = !!plugin.syncInProgress;
-    button.addEventListener("click", async () => {
-      if (plugin.syncInProgress || selected) return;
-      await plugin.runWithNotice(() => plugin.selectProjectCollection(id), "切换文库失败");
-      view.collectionTabs?.querySelector?.('[aria-selected="true"]')?.focus({ preventScroll: true });
+    button.disabled = !!disabled;
+    button.addEventListener("click", () => {
+      if (!selected && !button.disabled) return select(tab.id);
     });
-    tabs.push(button);
+    buttons.push(button);
     button.addEventListener("keydown", (event) => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      const next = { Home: 0, End: tabs.length - 1, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length }[event.key];
+      if (!Number.isInteger(next)) return;
       event.preventDefault();
-      const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1) : tabs.find((tab) => tab !== button);
-      next.click();
+      buttons[next].click();
     });
   }
+  return list;
+}
+
+function renderCollectionTabs(view) {
+  const { containerEl: parent, plugin } = view;
+  view.collectionTabs?.remove?.();
+  const header = view.catalogContainer?.querySelector?.(":scope > .bases-header .bases-toolbar");
+  const tabs = Object.values(plugin.projectCollections || COLLECTIONS);
+  view.collectionTabs = renderTabs(parent, {
+    label: "选择文库", tabs, active: plugin.projectCollection || "lacan", disabled: plugin.syncInProgress,
+    select: async id => {
+      if (plugin.syncInProgress) return;
+      await plugin.runWithNotice(() => plugin.selectProjectCollection(id), "切换文库失败");
+      view.collectionTabs?.querySelector?.('[aria-selected="true"]')?.focus({ preventScroll: true });
+    },
+  });
+  if (header && header.clientWidth >= 360 && tabs.length <= 2) header.prepend(view.collectionTabs);
+  if (plugin.libraryConfigError) parent.createEl("p", { cls: "lacan-bases-catalog-status", text: plugin.libraryConfigError });
 }
 
 function findPublishedLesson(catalog, id) {
@@ -49,4 +56,4 @@ function findPublishedLesson(catalog, id) {
   return catalog.seminars.find((group) => group.code === code)?.lessons.find((row) => row.lessonNumber === Number(lesson));
 }
 
-module.exports = { COLLECTIONS, renderCollectionTabs, findPublishedLesson };
+module.exports = { COLLECTIONS, renderTabs, renderCollectionTabs, findPublishedLesson };

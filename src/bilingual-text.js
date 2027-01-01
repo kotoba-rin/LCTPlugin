@@ -36,14 +36,22 @@ function bilingualPaths(path) {
   return { originalPath, translationPath, isLesson };
 }
 
-function hasCompatibleLanguages(text) {
+// Bind the source language to the file's volume, never the active library tab.
+function volumeLanguage(path, projects) {
+  const slug = /^texts\/([^/]+)\//.exec(path)?.[1];
+  if (!slug) return undefined;
+  const project = Object.values(projects || {}).find(item => item.volumes?.some(volume => volume.slug === slug));
+  return project?.language;
+}
+
+function hasCompatibleLanguages(text, sourceLanguage) {
   // The project uses both YAML and HTML comments. Older collections such as
   // Écrits have neither, so only explicit conflicting declarations exclude them.
   const start = text.search(/<!--\s*ids?(?=[:\s])/i);
   const header = start < 0 ? text : text.slice(0, start);
-  const language = /^[ \t]*(?:<!--[ \t]*)?(source|translation)[-_]language\s*:\s*["']?([a-z]+)(?=[-_\s"']|$)/gim;
+  const language = /^[ \t]*(?:<!--[ \t]*)?(source|target|translation)[-_]language\s*:\s*["']?([a-z]+)(?=[-_\s"']|$)/gim;
   for (const [, field, code] of header.matchAll(language)) {
-    const expected = field.toLowerCase() === "source" ? "fr" : "zh";
+    const expected = field.toLowerCase() === "source" ? sourceLanguage : "zh";
     if (code.toLowerCase() !== expected) return false;
   }
   return true;
@@ -54,7 +62,7 @@ function documentBody(text) {
     .replace(/<!--[\s\S]*?-->/g, "").trim();
 }
 
-async function readBilingualText(vault, paths) {
+async function readBilingualText(vault, paths, projects) {
   if (!paths) return null;
   const files = [paths.originalPath, paths.translationPath].map((path) => vault.getAbstractFileByPath(path));
   const isMarkdown = (file) => file?.extension?.toLowerCase() === "md";
@@ -63,9 +71,11 @@ async function readBilingualText(vault, paths) {
   const [originalText, translationText] = await Promise.all(files.map((file) => (
     isMarkdown(file) ? vault.cachedRead(file) : ""
   )));
-  const languages = paths.isFreud ? freudLanguages(originalText, translationText) : null;
-  if (paths.isFreud && !languages) return null;
-  if (!paths.isFreud && !paths.isLesson && ![originalText, translationText].every(hasCompatibleLanguages)) return null;
+  const originalLanguage = volumeLanguage(paths.originalPath, projects) || "fr";
+  const languages = paths.isFreud ? freudLanguages(originalText, translationText)
+    : { originalLanguage, originalLabel: originalLanguage === "de" ? "德语原文" : "法语原文" };
+  if (!languages) return null;
+  if (!paths.isFreud && !paths.isLesson && ![originalText, translationText].every(text => hasCompatibleLanguages(text, originalLanguage))) return null;
   const parser = paths.isFreud ? freudParser : paths.isLesson ? lessonParser : textParser;
   const originals = parser.parse(originalText, paths.originalPath);
   const translations = parser.parse(translationText, paths.translationPath);
@@ -73,17 +83,16 @@ async function readBilingualText(vault, paths) {
     // An unsegmented pair can be read as two complete documents. Never infer
     // paragraph alignment or provide an editable target without a stable ID.
     if (!paths.isFreud && !originals.length && !translations.length) {
-      const french = documentBody(originalText);
+      const original = documentBody(originalText);
       const chinese = documentBody(translationText);
-      if (!/\p{Script=Latin}/u.test(french) || !/\p{Script=Han}/u.test(chinese)) return null;
-      return { originalText, translationText, originals: [{ markdown: french }],
+      if (!/\p{Script=Latin}/u.test(original) || !/\p{Script=Han}/u.test(chinese)) return null;
+      return { ...languages, originalText, translationText, originals: [{ markdown: original }],
         translations: [{ markdown: chinese }], wholeText: true };
     }
     const ids = new Set(originals.flatMap((block) => block.ids));
     if (!translations.some((block) => block.ids.some((id) => ids.has(id)))) return null;
   }
-  const data = { originalText, translationText, originals, translations };
-  return paths.isFreud ? { ...data, isFreud: true, ...languages } : data;
+  return { ...languages, originalText, translationText, originals, translations, ...(paths.isFreud ? { isFreud: true } : {}) };
 }
 
-module.exports = { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, lessonParser, textParser, freudParser };
+module.exports = { ORIGINAL_PATH_RE, TRANSLATION_PATH_RE, bilingualPaths, readBilingualText, volumeLanguage, lessonParser, textParser, freudParser };

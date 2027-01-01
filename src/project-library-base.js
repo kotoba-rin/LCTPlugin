@@ -1,12 +1,12 @@
 const { createHash } = require("crypto");
 const { isDeepStrictEqual } = require("node:util");
 const PROJECT_BASE_PATH = "Lacan-Chinese-Translation-Project.base";
-// Exact factory templates prior to the two-corpus catalog, before and after
-// adding the knowledge view. User-edited filters and formulas are preserved.
+// Replace only known factory templates. Keep user-edited filters and formulas.
 const LEGACY_BASE_HASHES = new Set([
   "6e1aff1231e3e3b7cb8979cee1cf7bb90e44388ca27b0460fc3364ff8060a440",
   "80effd9b468cf691edcebf18977f58dbe8c62da651706a273928ed0045de5b8e",
   "3f4c7a2bb83e47ab02f82338e8d26193b013019f894f23426dca9cf137312320",
+  "e2be3e004378594b7afb058b3f8913630df127bd825292fb455ec4af922a387a",
 ]);
 const PROJECT_BASE_CONTENT = `filters:
   and:
@@ -14,23 +14,25 @@ const PROJECT_BASE_CONTENT = `filters:
     - or:
         - file.inFolder("texts") && file.folder.endsWith("/original") && file.path.split("/").length == 4 && /^(Leçon|Lecon|lesson)-[0-9]+$/i.matches(file.basename)
         - (file.inFolder("texts") || file.inFolder("supplement")) && file.folder.endsWith("/translation") && file.path.split("/").length == 4 && /^[0-9]{2}_GW-/.matches(file.path.split("/")[1]) && /^[0-9]{2}-/.matches(file.basename)
+        - file.inFolder("texts") && file.folder.endsWith("/translation") && file.path.split("/").length == 4 && /^[0-9]{2}_GW-/.matches(file.path.split("/")[1]) && /^GW-[0-9]{2}-(Vorwort-der-Herausgeber|Bibliographische-Anmerkung)$/.matches(file.basename) && file.path.split("/")[1].slice(0, 2) == file.basename.split("-")[1] && file.basename.split("-")[1] != "19"
         - file.folder == "appendices/translation" && /^GW-[0-9]{2}-Vorwort-der-Herausgeber$/.matches(file.basename)
         - file.folder == "appendices/bibliography/translation" && /^GW-[0-9]{2}-Bibliographische-Anmerkung$/.matches(file.basename)
 formulas:
   isFreud: file.folder.endsWith("/translation")
-  isAppendix: file.inFolder("appendices")
-  isSupplement: file.inFolder("supplement")
+  isLegacyAppendix: file.inFolder("appendices")
+  isAppendix: formula.isFreud && file.basename.startsWith("GW-")
+  isSupplement: file.inFolder("supplement") || /^19_GW-/.matches(file.path.split("/")[1])
   collection: if(formula.isFreud, "弗洛伊德全集", "拉康研讨班")
   volumeNo: if(formula.isAppendix, file.basename.split("-")[1], if(formula.isFreud, file.path.split("/")[1].slice(0, 2), ""))
-  seminarSlug: if(formula.isAppendix, "GW-" + formula.volumeNo, file.path.split("/")[1])
+  seminarSlug: if(formula.isLegacyAppendix, "GW-" + formula.volumeNo, file.path.split("/")[1])
   seminarCode: if(formula.isFreud, if(formula.isSupplement, "freud-nb", "freud-" + formula.volumeNo), formula.seminarSlug.split("-")[0].lower())
   seminarOrder: if(formula.isFreud, number(formula.volumeNo), number(formula.seminarCode.replace("s19b", "19.5").replace("s", "")))
   seminarGroup: if(formula.isFreud, "弗洛伊德全集 · " + if(formula.isSupplement, "补遗卷", "GW " + formula.volumeNo), if(formula.seminarOrder < 10, "0" + formula.seminarOrder, "" + formula.seminarOrder) + " · " + formula.seminarSlug)
-  lessonPadded: if(formula.isAppendix, if(file.inFolder("appendices/bibliography"), "附", "序"), if(formula.isFreud, file.basename.slice(0, 2), file.basename.split("-")[1]))
+  lessonPadded: if(formula.isAppendix, if(file.basename.endsWith("-Bibliographische-Anmerkung"), "附", "序"), if(formula.isFreud, file.basename.slice(0, 2), file.basename.split("-")[1]))
   lessonNumber: if(formula.isAppendix, if(formula.lessonPadded == "附", 100, -1), number(formula.lessonPadded))
   lessonId: if(formula.isAppendix, if(formula.lessonPadded == "附", "gw-bib-", "gw-ed-") + formula.volumeNo, formula.seminarCode + "-" + if(formula.isFreud, formula.lessonPadded, formula.lessonNumber))
   lessonTitle: if(formula.isFreud, file.basename, formula.lessonId + " · Leçon " + formula.lessonPadded)
-  sourcePath: if(formula.isFreud, file.path.replace("/translation/", if(formula.isAppendix, "/", "/original/")), file.path)
+  sourcePath: if(formula.isFreud, file.path.replace("/translation/", if(formula.isLegacyAppendix, "/", "/original/")), file.path)
   originalPath: if(formula.isSupplement && !link(formula.sourcePath).asFile(), "", formula.sourcePath)
   translationPath: if(formula.isFreud, file.path, file.path.replace("/original/", "/translation/"))
   notesIndexPath: if(formula.isFreud, file.folder.replace("/translation", "/notes/") + formula.lessonId + ".md", "texts/" + formula.seminarSlug + "/notes/README.md")

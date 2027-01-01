@@ -193,12 +193,18 @@ async function testReadingContextMenu() {
   reading.view.sourcePath = "texts/01_GW-I_1892-1899/translation/07-Obsessions-et-Phobies.md";
   reading.paragraph.className = "lacan-bilingual-content";
   reading.container.className = "lacan-bilingual-language is-original";
-  for (const code of ["", "de", "es", "en", "zh"]) {
+  for (const code of ["", "it", "es", "en", "la", "grc", "zh"]) {
     reading.container.setAttribute("lang", code);
-    assert.strictEqual(openMenu().prevented, false, "leave non-French Freud selections to the native menu");
+    assert.strictEqual(openMenu().prevented, false, "leave unsupported Freud selections to the native menu");
     reading.doc.emit("pointerup", { target: reading.paragraph, button: 0 });
     assert.strictEqual(reading.popup.timer, null, "do not schedule automatic queries for other languages");
   }
+  reading.container.setAttribute("lang", "de");
+  assert.strictEqual(openMenu().prevented, true);
+  assert.strictEqual(menus.at(-1).items[0].title, "德语词典查词");
+  assert.strictEqual(reading.popup.readSelection(reading.paragraph).lookup.language, "de");
+  reading.plugin.app.workspace.activeLeaf = { view: reading.view };
+  assert.strictEqual(reading.popup.readSelection(null).lookup.language, "de", "command palette uses the original lane, not the active file or tab");
   reading.container.setAttribute("lang", "fr");
   assert.strictEqual(openMenu().prevented, true, "French Freud originals retain their dictionary menu");
   reading.plugin.settings.frenchLookupTrigger = "double-click";
@@ -229,7 +235,7 @@ async function testFreudMarkdownLookup() {
   for (const path of [
     original.replace("/original/", "/translation/"),
     "supplement/19_GW-Nachtragsband_1885-1938/translation/01-Vorrede.md",
-    "appendices/GW-01-Vorwort-der-Herausgeber.md",
+    "appendices/translation/GW-01-Vorwort-der-Herausgeber.md",
     "texts/01_GW-I_1892-1899/glossary.md", "知识库/驱力.md",
   ]) {
     view.file.path = path;
@@ -244,7 +250,16 @@ async function testFreudMarkdownLookup() {
   doc.selection = null;
   view.file.path = original;
   view.getViewData = () => "<!-- source-language: de -->";
+  assert.strictEqual(popup.readSelection(null, { allowCursor: true }).lookup.language, "de");
+  view.file.path = "appendices/GW-01-Vorwort-der-Herausgeber.md";
+  assert.strictEqual(popup.readSelection(null).lookup.language, "de");
+  view.getViewData = () => "<!-- source-language: en -->";
   assert.strictEqual(popup.readSelection(null, { allowCursor: true }), null, "a hidden editor cannot bypass the language check");
+  view.file.path = "texts/german-work/original/notes.md";
+  plugin.projectCollections = { custom: { language: "de", volumes: [{ slug: "german-work" }] } };
+  assert.strictEqual(popup.readSelection(null).lookup.language, "de", "a new volume inherits its configured language");
+  plugin.settings.lookupLanguage = "fr";
+  assert.strictEqual(popup.readSelection(null).lookup.language, "fr", "explicit settings take priority");
   assert.strictEqual(calls.length, 0);
   popup.destroy();
 }
@@ -266,6 +281,58 @@ function installSpeech(doc, voices = [{ name: "French", lang: "fr-FR" }]) {
   doc.defaultView.speechSynthesis = synthesis;
   doc.defaultView.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
   return synthesis;
+}
+
+async function testGermanPopup() {
+  const observed = [];
+  let isSaved = false;
+  const { plugin, popup, doc, paragraph } = setup({
+    lookup: async (word, { language }) => {
+      observed.push(["lookup", word, language]);
+      return { headword: word, definitions: ["梦"] };
+    },
+    addWord: async (word, id, { language }) => {
+      observed.push(["add", word, id, language]);
+      isSaved = true;
+    },
+    isWordInWordbook: async (word, id, { language }) => {
+      observed.push(["status", word, id, language]);
+      return isSaved && language === "de";
+    },
+  });
+  plugin.settings.germanLookupWordbookId = "42";
+  paragraph.textContent = "Über-Ich";
+  doc.selection.toString = () => "Über-Ich";
+  assert.strictEqual(popup.readSelection(paragraph).lookup.language, "de");
+  paragraph.textContent = "Der Traum ist die Erfüllung eines Wunsches.";
+  doc.selection.toString = () => "Traum";
+  const selection = popup.readSelection(paragraph);
+  assert.strictEqual(selection.lookup.language, "de");
+  const synth = installSpeech(doc, [{ lang: "fr-FR" }, { lang: "de-CH" }, { lang: "de-DE" }]);
+  await popup.showLookup(selection.lookup, selection.rect, { doc });
+  assert.strictEqual(popup.detailEl.href, "https://www.godic.net/dicts/de/Traum");
+  assert.strictEqual(popup.sourceEl.textContent, "德语助手在线词典");
+  await popup.toggleSpeech();
+  assert.strictEqual(synth.spoken[0].lang, "de-DE");
+  await popup.saveWord();
+  assert.deepStrictEqual(observed, [
+    ["lookup", "Traum", "de"], ["status", "Traum", "42", "de"],
+    ["add", "Traum", "42", "de"], ["status", "Traum", "42", "de"],
+  ]);
+  assert.strictEqual(popup.saveButton.textContent, "★ 已加入");
+  popup.pinButton.click();
+  popup.popupEl.find("lacan-french-lookup-switch").click();
+  await flush();
+  assert.strictEqual(popup.detailEl.href, "https://www.frdic.com/dicts/fr/Traum");
+  assert.strictEqual(popup.pinned, true, "changing the language does not unpin the user's popup");
+  assert.deepStrictEqual(observed.slice(-2), [["lookup", "Traum", "fr"], ["status", "Traum", "7", "fr"]]);
+  assert.strictEqual(popup.saveButton.disabled, false, "membership must not carry over between languages");
+  assert.strictEqual(popup.readSelection(paragraph).lookup.language, "de", "switching the popup does not change the next automatic lookup");
+  popup.service.lookup = async () => { throw Object.assign(new Error("登录"), { code: "ACCESS_RESTRICTED" }); };
+  await popup.showLookup(buildFrenchLookup("Träume", "", "de"), null, { doc });
+  assert.strictEqual(popup.bodyEl.find("lacan-french-lookup-native").href, "eudic-de://dict/Tr%C3%A4ume");
+  assert.strictEqual(popup.saveButton.disabled, true);
+  popup.destroy();
 }
 
 async function testSpeech() {
@@ -494,6 +561,7 @@ async function testTranslationProviderSwitch() {
 async function run() {
   await testReadingContextMenu();
   await testFreudMarkdownLookup();
+  await testGermanPopup();
   await testTranslationProviderSwitch();
   assert.deepStrictEqual(positionLookupPopup({ left: 890, top: 670, bottom: 690 }, { width: 420, height: 360 }, { width: 900, height: 700 }), {
     left: 468, top: 300, maxWidth: 876, maxHeight: 676,

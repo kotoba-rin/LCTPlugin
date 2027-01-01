@@ -4,7 +4,9 @@ const { isFreudPath } = require("./freud");
 const { INDEX_PATH } = require("../freud-reading");
 
 const DEFAULT_FREUD_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/freud";
-const DEFAULT_PROJECT_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/project";
+const DEFAULT_PROJECT_ENDPOINT = "https://kotoba-rin.com/wp-json/lctp/v1/lacanseminar";
+const OLD_ROUTE = /^https?:\/\/(?:www\.)?kotoba-rin\.com\/wp-json\/lctp\/v1\/project\/?(?:[?#].*)?$/i;
+const isProjectId = id => typeof id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(id) && !Object.hasOwn(Object.prototype, id);
 const CONTENT_ROOTS = new Set(["texts", "知识库", "术语表", "assets"]);
 const ROOT_FILES = new Set(["README.md", "LICENSE", "LICENSE.md", "NOTICE.md"]);
 const EXTENSIONS = new Set(["md", "jpeg", "jpg", "png", "gif", "svg", "webp", "avif", "bmp", "tif", "tiff", "emf", "wmf", "pdf", "csv", "txt"]);
@@ -49,7 +51,10 @@ const validateContentPath = (value, collection = "lacan") => {
   }
   if (parts.length === 1 && ROOT_FILES.has(value)) return value;
   const allowed = collection === "freud" ? isFreudPath(value)
-    : collection === "lacan" && parts.length >= 2 && CONTENT_ROOTS.has(parts[0]) && !/^texts\/\d{2}_GW-/i.test(value)
+    : collection !== "lacan" ? isProjectId(collection) && (
+      /^texts\/(?!\d{2}_GW-|s\d+[a-z]?(?:-|\/))[^/]+\/(?:(?:original|translation)\/[^/]+\.md|glossary\.md)$/i.test(value)
+      || isKnowledgePath(value) || /^assets\//.test(value) && EXTENSIONS.has(value.split(".").pop().toLowerCase()))
+    : parts.length >= 2 && CONTENT_ROOTS.has(parts[0]) && !/^texts\/\d{2}_GW-/i.test(value)
       && EXTENSIONS.has(value.split(".").pop().toLowerCase());
   if (!allowed) {
     throw new Error(`同步清单包含未授权文件：${value}`);
@@ -139,4 +144,4 @@ const validateManifest = (value, latest, endpointUrl, collection = "lacan") => {
   return { ...value, files, total_size: total, ...(knowledgeEntries === undefined ? {} : { knowledge_entries: knowledgeEntries }) };
 };
 
-module.exports = { DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };
+module.exports = { OLD_ROUTE, isProjectId, DEFAULT_PROJECT_ENDPOINT, DEFAULT_FREUD_ENDPOINT, HASH_RE, MAX_ARCHIVE_BYTES, asBytes, isTextPath, decodeText, sha256, encodeJson, parseJson, validateVersion, validateContentPath, validateUrl, validateLatest, validateManifest, isKnowledgePath, validateKnowledgeEntries };

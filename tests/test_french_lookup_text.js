@@ -36,6 +36,13 @@ for (const word of [
   assert.ok(!result.elision);
 }
 
+for (const word of ["Größe", "Über-Ich", "Straße", "Äußerung", "s’ist"]) {
+  const lookup = buildFrenchLookup(word, "", "de");
+  assert.strictEqual(lookup.language, "de");
+  assert.strictEqual(lookup.query, word, "German words retain spelling and do not undergo French elision");
+  assert.strictEqual(getFrenchWordAt(word, 2), word);
+}
+
 const sentence = "L’identification était-elle donc possible, d’après lui ?";
 const phrase = buildFrenchLookup(`« ${sentence} »`, "  Voici\n\tson\u0000 contexte.\u202e ");
 assert.strictEqual(phrase.selection, sentence.slice(0, -2));

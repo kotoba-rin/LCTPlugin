@@ -1743,3 +1743,28 @@
 .lacan-segment-note-actions[data-lct-study] .lacan-segment-ai-control {
   margin: 0;
 }
+
+.lct-library-tabs {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.lct-section {
+  list-style: none;
+  padding: 4px 0;
+}
+
+.lct-section > details > summary {
+  cursor: pointer;
+  font-weight: var(--font-medium);
+  padding: 6px;
+}
+
+.lacan-bases-entry-meta .lacan-bases-link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.lacan-settings-tabs + .lct-library-tabs {
+  margin: 12px 0;
+}

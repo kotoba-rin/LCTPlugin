@@ -2,7 +2,7 @@
 /**
  * Plugin Name: LCTP Library API Statistics
  * Description: Administrator-only aggregate request counts for the public library metadata API.
- * Version: 1.2.0
+ * Version: 1.3.0
  * License: MIT
  */
 
@@ -101,10 +101,12 @@ function lctp_library_stats_record($status, $freud = false) {
 
 function lctp_library_stats_track($served, $response, $request, $server) {
     $route = strtolower(rtrim($request->get_route(), '/'));
-    if (!$served && in_array($route, array('/lctp/v1/project/stats', '/lctp/v1/freud/stats'), true)) {
+    if (!$served && in_array($route, array('/lctp/v1/lacanseminar/stats', '/lctp/v1/project/stats', '/lctp/v1/freud/stats'), true)) {
         // Permission failures and REST envelopes do not carry the callback's cache headers.
         $server->send_header('Cache-Control', 'private, no-store');
-    } elseif (in_array($route, array('/lctp/v1/project', '/lctp/v1/freud'), true) && $request->get_method() === 'GET'
+    } elseif ((in_array($route, array('/lctp/v1/lacanseminar', '/lctp/v1/freud'), true)
+        || ($route === '/lctp/v1/project' && is_file(__DIR__ . '/lctp-project-transition.flag') && $request->get_param('upgrade') !== 'preview'))
+        && $request->get_method() === 'GET'
         && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
         try {
             lctp_library_stats_record($response->get_status(), $route === '/lctp/v1/freud');
@@ -257,7 +259,7 @@ function lctp_library_stats_read($start = null, $end = null, $freud = false) {
         'enabled_at' => get_option($options . 'enabled_at'),
         'hourly_enabled_at' => get_option($options . 'hourly_enabled_at'),
         'timezone' => wp_timezone_string(),
-        'endpoint' => rest_url($freud ? 'lctp/v1/freud' : 'lctp/v1/project'),
+        'endpoint' => rest_url($freud ? 'lctp/v1/freud' : 'lctp/v1/lacanseminar'),
         'summary' => $summary,
         'by_status' => $statuses,
         'daily' => array_values($daily),
@@ -389,11 +391,14 @@ add_action('admin_menu', function () {
     }
 }, 99);
 add_action('rest_api_init', function () {
-    register_rest_route('lctp/v1', '/project/stats', array(
-        'methods' => 'GET',
-        'callback' => 'lctp_library_stats_response',
-        'permission_callback' => 'lctp_library_stats_permission',
-    ));
+    // Preserve existing private report bookmarks and the original Lacan history.
+    foreach (array('/lacanseminar/stats', '/project/stats') as $route) {
+        register_rest_route('lctp/v1', $route, array(
+            'methods' => 'GET',
+            'callback' => 'lctp_library_stats_response',
+            'permission_callback' => 'lctp_library_stats_permission',
+        ));
+    }
     register_rest_route('lctp/v1', '/freud/stats', array(
         'methods' => 'GET',
         'callback' => function ($request) { return lctp_library_stats_response($request, true); },

@@ -1,6 +1,6 @@
 # CLI 提供方与跨平台发现
 
-在插件设置「AI 功能 → CLI 工具」选择 Codex CLI、Claude Code 或 DeepSeek Harness。分段解读、原文解析和法语语境翻译使用所选工具。插件沿用工具已有的登录／模型凭据，不保存 API 密钥，不替用户安装 CLI。
+在插件设置「AI 功能 → CLI 工具」选择 Codex CLI、Claude Code 或 DeepSeek Harness。分段解读、原文解析和法语和德语语境翻译使用所选工具。插件沿用工具已有的登录／模型凭据，不保存 API 密钥，不替用户安装 CLI。
 
 ## 自动发现与路径
 

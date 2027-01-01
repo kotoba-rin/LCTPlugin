@@ -78,8 +78,8 @@ class KnowledgeLibrary {
   getEntries() {
     const plugin = this.plugin;
     const entries = new Map((plugin.projectCatalog?.knowledgeEntries || []).map((entry) => [entry.path, { ...entry }]));
-    const other = plugin.projectCollection === "freud" ? "lacan" : "freud";
-    const elsewhere = new Set(plugin.projectCatalogs?.[other]?.knowledgeEntries?.map((entry) => entry.path));
+    const elsewhere = new Set(Object.entries(plugin.projectCatalogs || {}).flatMap(([id, catalog]) =>
+      id === plugin.projectCollection ? [] : (catalog?.knowledgeEntries || []).map(entry => entry.path)));
     for (const file of plugin.app.vault.getMarkdownFiles?.() || []) {
       if (!isKnowledgePath(file.path)) continue;
       const frontmatter = plugin.app.metadataCache?.getFileCache?.(file)?.frontmatter;
@@ -88,7 +88,7 @@ class KnowledgeLibrary {
       if (!published) {
         const gw = frontmatter.tags?.some?.((tag) => /^GW\//.test(tag));
         if (elsewhere.has(file.path) || (plugin.projectCollection && !this.statuses[file.path]
-          && (plugin.projectCollection === "freud") !== Boolean(gw))) continue;
+          && plugin.projectCollection !== (frontmatter.project || (gw ? "freud" : "lacan")))) continue;
       }
       if (published) {
         if (!plugin.projectCatalog.knowledgeMetadataAvailable) entries.set(file.path, { ...published,
@@ -320,11 +320,10 @@ class KnowledgeLibrary {
     if (!parts) return false;
     const resolved = this.plugin.app.metadataCache?.getFirstLinkpathDest?.(parts.path, sourcePath);
     if (resolved && !isKnowledgePath(resolved.path)) return false;
-    const other = this.plugin.projectCollection === "freud" ? "lacan" : "freud";
-    const alternate = this.plugin.projectCatalogs?.[other]?.knowledgeEntries || [];
     let targets = resolveKnowledgeTargets(raw, sourcePath, this.getEntries());
-    if (!targets.length) targets = resolveKnowledgeTargets(raw, sourcePath, alternate)
-      .map((entry) => ({ ...entry, collection: other }));
+    if (!targets.length) targets = Object.entries(this.plugin.projectCatalogs || {}).flatMap(([collection, catalog]) =>
+      collection === this.plugin.projectCollection ? [] : resolveKnowledgeTargets(raw, sourcePath, catalog?.knowledgeEntries || [])
+        .map(entry => ({ ...entry, collection })));
     else targets = targets.map((entry) => ({ ...entry, collection: this.plugin.projectCollection }));
     if (!targets.length) return false;
     if (resolved && targets.some((target) => target.path === resolved.path)) return true;
